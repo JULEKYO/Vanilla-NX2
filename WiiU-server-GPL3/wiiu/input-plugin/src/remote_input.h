@@ -6,6 +6,7 @@
 #include <coreinit/mutex.h>
 
 #include "wsu_protocol.h"
+#include "remote_motion.h"
 
 namespace wsu {
 
@@ -13,6 +14,7 @@ class RemoteInput {
   public:
     void init() {
         OSInitMutex(&mutex_);
+        motion_.reset();
         for (int i = 0; i < WSU_MAX_PLAYERS; i++) {
             wsu_input_state_init(&state_[i], static_cast<uint8_t>(i));
             updatedAtMs_[i] = 0;
@@ -44,14 +46,30 @@ class RemoteInput {
         return active;
     }
 
+    void updateMotion(const MotionWire &m,uint16_t seq,uint32_t nowMs) {
+        OSLockMutex(&mutex_);
+        motion_.update(m,seq,nowMs);
+        OSUnlockMutex(&mutex_);
+    }
+    bool getMotion(uint32_t nowMs, MotionSample *out) {
+        OSLockMutex(&mutex_);
+        bool ok=updatedAtMs_[0]!=0 && uint32_t(nowMs-updatedAtMs_[0])<WSU_INPUT_TIMEOUT_MS && motion_.get(nowMs,*out);
+        OSUnlockMutex(&mutex_);
+        return ok;
+    }
+    void deactivateMotion() {
+        OSLockMutex(&mutex_); motion_.reset(); OSUnlockMutex(&mutex_);
+    }
     void deactivateAll() {
         OSLockMutex(&mutex_);
         for (int i = 0; i < WSU_MAX_PLAYERS; i++) updatedAtMs_[i] = 0;
+        motion_.reset();
         OSUnlockMutex(&mutex_);
     }
 
   private:
     OSMutex mutex_{};
+    RemoteMotion motion_;
     WsuInputState state_[WSU_MAX_PLAYERS]{};
     uint32_t updatedAtMs_[WSU_MAX_PLAYERS]{};
 };
@@ -62,5 +80,6 @@ extern RemoteInput gRemoteInput;
 // True when injection for `slot` is allowed by the config menu (master
 // switch AND the per-player toggle). Defined in main.cpp.
 bool slotInjectionEnabled(uint8_t slot);
+bool motionInjectionEnabled();
 
 } // namespace wsu

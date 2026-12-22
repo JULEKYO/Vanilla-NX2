@@ -31,7 +31,7 @@
 
 WUPS_PLUGIN_NAME("wsu-input");
 WUPS_PLUGIN_DESCRIPTION("Vanilla LAN: network controller injection (P1-P4)");
-WUPS_PLUGIN_VERSION("v0.2.0-vanilla-lan");
+WUPS_PLUGIN_VERSION("v0.2.1-vanilla-motion");
 WUPS_PLUGIN_AUTHOR("Wii-Sec-U contributors");
 WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -49,6 +49,7 @@ constexpr int32_t kNetPriority = 20; // slightly below the app default 16
 
 std::atomic<bool> gRunning{false};
 std::atomic<bool> gMasterEnabled{false};
+std::atomic<bool> gMotionEnabled{false};
 std::atomic<uint32_t> gAllowedIp{0};
 std::atomic<bool> gSlotEnabled[WSU_MAX_PLAYERS] = {true, false, false, false};
 std::atomic<bool> gHostConnected{false};
@@ -138,6 +139,15 @@ int netThread(int, const char **) {
             }
             break;
         }
+        case kMotionPacketType: {
+            // Reuse the same version/peer/IP/enable gates above. Only P1
+            // GamePad motion is meaningful; unknown extensions remain ignored.
+            MotionWire motion;
+            if (gMotionEnabled.load() && gSlotEnabled[0].load() && parseMotion(p,plen,motion)) {
+                gRemoteInput.updateMotion(motion,hdr.seq,nowMs());
+            }
+            break;
+        }
         case WSU_PKT_PING: {
             uint32_t ts;
             if (wsu_parse_timestamp(p, plen, &ts) == 4) {
@@ -174,13 +184,21 @@ void ipChanged(ConfigItemIPAddress *, uint32_t ip) {
 
 void masterChanged(ConfigItemBoolean *, bool newValue) {
     gMasterEnabled.store(newValue);
+    if(!newValue)gRemoteInput.deactivateAll();
     WUPSStorageAPI::Store("enabled", newValue);
+}
+
+void motionChanged(ConfigItemBoolean *,bool newValue) {
+    gMotionEnabled.store(newValue);
+    gRemoteInput.deactivateMotion();
+    WUPSStorageAPI::Store("motion",newValue);
 }
 
 void slotChanged(ConfigItemBoolean *item, bool newValue) {
     for (int i = 0; i < WSU_MAX_PLAYERS; i++) {
         if (std::string_view(kSlotKeys[i]) == item->identifier) {
             gSlotEnabled[i].store(newValue);
+            if(i==0&&!newValue)gRemoteInput.deactivateMotion();
             WUPSStorageAPI::Store(item->identifier, newValue);
             return;
         }
@@ -215,6 +233,10 @@ WUPSConfigAPICallbackStatus configMenuOpened(
             "enabled", "Enable trusted LAN controllers", false,
             gMasterEnabled.load(), masterChanged));
 
+        root.add(WUPSConfigItemBoolean::Create(
+            "motion", "Enable remote GamePad motion (experimental)", false,
+            gMotionEnabled.load(), motionChanged));
+
         static const char *labels[WSU_MAX_PLAYERS] = {
             "Player 1 (GamePad)", "Player 2 (Pro Controller)",
             "Player 3 (Pro Controller)", "Player 4 (Pro Controller)"};
@@ -243,6 +265,9 @@ void loadSettings() {
     bool enabled = false;
     WUPSStorageAPI::GetOrStoreDefault("enabled", enabled, false);
     gMasterEnabled.store(enabled);
+    bool motion=false;
+    WUPSStorageAPI::GetOrStoreDefault("motion",motion,false);
+    gMotionEnabled.store(motion);
     uint32_t allowedIp = 0;
     WUPSStorageAPI::GetOrStoreDefault("allowedIp", allowedIp, 0u);
     gAllowedIp.store(allowedIp);
@@ -257,6 +282,8 @@ void loadSettings() {
 } // namespace
 
 // Queried by the injection hooks (injection.cpp).
+bool motionInjectionEnabled(){return gMasterEnabled.load()&&gMotionEnabled.load()&&gSlotEnabled[0].load();}
+
 bool slotInjectionEnabled(uint8_t slot) {
     if (!gMasterEnabled.load()) return false;
     if (slot >= WSU_MAX_PLAYERS) return false;

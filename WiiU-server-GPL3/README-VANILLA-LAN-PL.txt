@@ -21,7 +21,10 @@ wymagany podczas gry; router/punkt dostępowy musi umożliwiać komunikację lok
    ekran TV w następnym uruchomieniu tytułu. Dźwięk jest opcjonalny (eksperymentalny,
    domyślnie wyłączony). Najpierw testuj z 428x240, 20 FPS, JPEG quality 60.
 5. W „Vanilla LAN input” wpisz ten sam adres IPv4 Switcha 2, włącz „Enable trusted
-   LAN controllers”. Pozostaw włączony „Player 1 (GamePad)”.
+   LAN controllers”. Pozostaw włączony „Player 1 (GamePad)”. Jeśli chcesz
+   używać żyroskopu i akcelerometru Switcha, włącz „Enable remote GamePad
+   motion (experimental)”. Ten przełącznik jest domyślnie OFF i zastępuje
+   odczyty ruchu GamePada tylko przy świeżych danych od zaufanego Switcha.
 6. Na Switchu wybierz tryb Wii U LAN, wprowadź IPv4 Wii U. Oba pluginy używają
    UDP (4404 — sterowanie, 4406 — obraz/dźwięk). Nie ma żadnego pośrednika PC.
 7. Po grze wyłącz oba przełączniki „Enable trusted LAN...”. Po zmianie adresu IPv4
@@ -44,7 +47,7 @@ Autorstwo: Wii-Sec-U contributors (GPL-3.0-or-later), podstawa źródłowa commi
  d56b288 z https://github.com/DoperDodge/Wii-Sec-U. Zmiany Vanilla LAN: GamePad/TV,
  kontrole adresu i źródła, opt-in, synchronizacja GPU i AA resolve, konfiguracja
  adresu konsoli. Pełny kod źródłowy pluginów i dokumentacja build w odrębnym ZIP
- Vanilla-WiiU-LAN-AudioFix-source.zip (GPL-3.0-or-later), zbudowany z devkitPPC/WUT/WUPS.
+ Vanilla-WiiU-LAN-Motion-source.zip (GPL-3.0-or-later), zbudowany z devkitPPC/WUT/WUPS.
 
 Aktualizacja: zgodność z Switch 2 Vanilla v0.18 sprawdzono na komputerze
 (z oryginalnym symulatorem Wii-Sec-U: dwie sesje, obraz RAW, sterowanie,
@@ -52,8 +55,15 @@ neutralizacja przy rozłączeniu i ponowne połączenie; osobny test pakietów
 MJPEG/PCM16 i dotyku). Poprawiono konkretny błąd dźwięku: częściowo zapełniona
 kolejka AX nie traci próbek przed zebraniem pełnego pakietu 256 stereo klatek;
 przy braku połączenia nie zbiera starego dźwięku. Audio dalej domyślnie OFF i
-wymaga testu konsolowego. Gyro Switcha nie jest jeszcze przekazywany do Wii U
-(gyro działa w odrębnym trybie Cemu). Nie wymaga parowania czterema symbolami;
+wymaga testu konsolowego. W v0.20.1 dodano opcjonalne dane żyroskopu i
+akcelerometru P1 (pkt 13) oraz względny, integrowany kąt z gyro. Stare klienty
+bez pkt 13 i nieaktywne sensory zachowują fizyczne odczyty GamePada; przy utracie
+świeżości po 150 ms wraca sterowanie ruchem lokalnego GamePada. Nie emulujemy
+magnetometru, pełnej absolutnej orientacji/macierzy direction ani kalibracji
+sprzętowej. Rzeczywista zgodność z grami ruchowymi pozostaje nieprzetestowana.
+Audio włączysz w „Vanilla LAN stream” → „Stream audio (experimental)”, gyro w
+„Vanilla LAN input” → „Enable remote GamePad motion (experimental)”.
+Nie wymaga parowania czterema symbolami;
 wybierz Wii U LAN, Setup, wpisz IPv4, Back, Connect. Zostaw oryginalny GamePad
 podłączony podczas pierwszych testów. Wymaga Aroma; nie instaluj na Wii U bez
 Aroma i nie włączaj żadnego przekierowania portów.
