@@ -17,7 +17,7 @@ int main(int argc,char **argv){
  LanInput in={.buttons=0x1052,.lx=-12345,.ly=23456,.rx=123,.ry=-456,.touching=true,.touch_x=1023,.touch_y=4095};
  LanCallbacks c={status_cb,config_cb,video_cb,audio_cb};uint32_t start=ms();
  struct timespec sl={.tv_nsec=2000000};
- do{lan_update(ms(),&in,&c);nanosleep(&sl,NULL);}while(lan_active()&&ms()-start<(sim?2000:5000)&&!(videos>=2&&(sim||audios>=1)));
+ do{lan_update(ms(),&in,&c);nanosleep(&sl,NULL);}while(lan_active()&&ms()-start<(sim?2000:5000)&&!(lan_connected()&&videos>=2&&(sim||audios>=1)));
  assert(configs>=1&&videos>=2&&(sim||audios>=1));assert(lan_connected());lan_stop();assert(!lan_active());printf("PASS: %u frames, %u audio, %u configs\n",videos,audios,configs);
  return 0;
 }
