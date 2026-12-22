@@ -23,6 +23,7 @@
 #include "menu_nav.h"
 #include "settings.h"
 #include "qol_settings.h"
+#include "pipe_batch.h"
 #include "perf_hist.h"
 #include "latest_frame.h"
 #include "rgba_copy.h"
@@ -234,8 +235,8 @@ static bool vid_open(enum AVCodecID id){
  decoder=c?avcodec_alloc_context3(c):NULL;frame=av_frame_alloc();
  if(!decoder||!frame){vid_close();return false;}
  decoder->flags|=AV_CODEC_FLAG_LOW_DELAY;
- if(mode==MODE_LAN_STREAM&&id==AV_CODEC_ID_H264){
-   decoder->err_recognition=AV_EF_CAREFUL;decoder->max_pixels=1280*720;
+ if(id==AV_CODEC_ID_H264&&(mode==MODE_LAN_STREAM||mode==MODE_PIPE_STREAM)){
+   if(mode==MODE_LAN_STREAM){decoder->err_recognition=AV_EF_CAREFUL;decoder->max_pixels=1280*720;}
    h264_latest=av_frame_alloc();if(!h264_latest){vid_close();return false;}
  }
  decoder->thread_count=2;decoder->thread_type=FF_THREAD_SLICE;
@@ -992,7 +993,10 @@ int main(void){
      }else{
        if(mode==MODE_PIPE_STREAM)inputs(&pad,held);
        vanilla_event_t e;
-       for(int i=0;i<32&&vanilla_poll_event(&e);++i){
+       const bool pipe_stream=mode==MODE_PIPE_STREAM;
+       uint64_t batch_started=pipe_stream?time_us():0;
+       for(unsigned i=0;pipe_batch_can_poll(i,pipe_stream,batch_started,
+                       pipe_stream&&i?time_us():batch_started)&&vanilla_poll_event(&e);++i){
          bool stop=false;
          if(e.type==VANILLA_EVENT_SYNC&&mode==MODE_PIPE_PAIR&&e.size>=sizeof(vanilla_sync_event_t)){
            vanilla_sync_event_t s;memcpy(&s,e.data,sizeof s);
@@ -1017,6 +1021,15 @@ int main(void){
          }
          vanilla_free_event(&e);
          if(stop){disconnect();break;}
+       }
+       /* Keep decoding every H264 reference packet, but never block on a
+          display buffer for each already-queued Pipe frame. Present the newest
+          decoded frame once per bounded drain, just like LAN's fallback.
+          If no new frame arrives, retain the previous display. */
+       if(mode==MODE_PIPE_STREAM&&h264_latest&&h264_latest->width>0){
+         present((const uint8_t *const*)h264_latest->data,h264_latest->linesize,
+                 h264_latest->width,h264_latest->height,h264_latest->format,h264_latest);
+         av_frame_unref(h264_latest);
        }
      }
    }
