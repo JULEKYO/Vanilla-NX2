@@ -618,7 +618,7 @@ static void input_loop(void *unused){
  }
 }
 static void input_start(void){
- atomic_store(&input_motion_enabled,backend==UI_BACKEND_CEMU);
+ atomic_store(&input_motion_enabled,backend==UI_BACKEND_CEMU||backend==UI_BACKEND_LAN);
  atomic_store(&input_running,true);
  lan_enable_external_input(true);
  if(R_FAILED(threadCreate(&input_thread,input_loop,NULL,NULL,0x10000,0x2b,-2))){
