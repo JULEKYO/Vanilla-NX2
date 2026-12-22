@@ -104,6 +104,28 @@ void set_button_state(int button, int32_t value)
     pthread_mutex_unlock(&button_mtx);
 }
 
+void set_motion_state(const float accel[3], const float gyro[3])
+{
+    float a[3] = {0}, g[3] = {0};
+    if (accel && gyro) {
+        int valid = 1;
+        for (int i = 0; i < 3; i++)
+            if (!isfinite(accel[i]) || !isfinite(gyro[i])) valid = 0;
+        if (valid) for (int i = 0; i < 3; i++) {
+            /* Bound to actual signed 16-bit accel and signed 24-bit gyro
+             * scales before numeric conversion in send_input(). */
+            a[i] = fmaxf(-40.95f, fminf(40.95f, accel[i]));
+            g[i] = fmaxf(-1000.0f, fminf(1000.0f, gyro[i]));
+        }
+    }
+    pthread_mutex_lock(&button_mtx);
+    for (int i = 0; i < 3; i++) {
+        memcpy(&current_buttons[VANILLA_SENSOR_ACCEL_X + i], &a[i], sizeof(float));
+        memcpy(&current_buttons[VANILLA_SENSOR_GYRO_PITCH + i], &g[i], sizeof(float));
+    }
+    pthread_mutex_unlock(&button_mtx);
+}
+
 void set_touch_state(int x, int y)
 {
     pthread_mutex_lock(&button_mtx);

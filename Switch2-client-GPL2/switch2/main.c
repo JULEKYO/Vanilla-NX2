@@ -17,6 +17,7 @@
 #include "direct_probe.h"
 #include "lan_client.h"
 #include "motion_sensor.h"
+#include "pipe_motion.h"
 #include "menu_music.h"
 #include "system_buttons.h"
 #include "menu_nav.h"
@@ -570,6 +571,11 @@ static void inputs(PadState *pad,u64 held){
  if(hidGetTouchScreenStates(&t,1)>0&&t.count&&t.touches[0].x<W&&t.touches[0].y<H)
    vanilla_set_touch(t.touches[0].x*854/W,t.touches[0].y*480/H);
  else vanilla_set_touch(-1,-1);
+ LanInput motion={0};
+ if(appletGetFocusState()==AppletFocusState_InFocus)
+   motion_sensor_read(pad,armTicksToNs(armGetSystemTick())/1000u,&motion);
+ else motion_sensor_stop();
+ pipe_motion_submit(&motion);
 }
 static int16_t axis(int32_t v){return v>32767?32767:v<-32768?-32768:v;}
 static LanInput make_lan_input(PadState *pad,u64 held,bool worker){
@@ -1001,8 +1007,16 @@ int main(void){
            else{snprintf(note,sizeof note,"Connection ended (%d). Check the Linux bridge.",err);stop=true;}
          }else if(e.type==VANILLA_EVENT_VIDEO&&mode==MODE_PIPE_STREAM){
            if(!decoder&&!vid_open(AV_CODEC_ID_H264)){snprintf(note,sizeof note,"Could not initialize the H264 decoder.");stop=true;}
-           if(decoder){pixels(e.data,e.size);if(video&&!tried_pipe_audio){tried_pipe_audio=true;sound_open();}}
-         }else if(e.type==VANILLA_EVENT_AUDIO&&mode==MODE_PIPE_STREAM)audio(e.data,e.size);
+           if(decoder)pixels(e.data,e.size);
+         }else if(e.type==VANILLA_EVENT_AUDIO&&mode==MODE_PIPE_STREAM){
+           /* Upstream Vanilla uses signed 16-bit LE stereo at 48 kHz.
+              Accept audio independently of video; reuse bounded unindexed
+              PCM reassembly and AudioOut worker, not LAN sequence IDs. */
+           if(e.size&&e.size<=AB&&!(e.size%4)){
+             if(!tried_pipe_audio){tried_pipe_audio=true;sound_open();audio_worker_start();}
+             if(sound)audio_lan_push(e.data,e.size,false,0);
+           }
+         }
          vanilla_free_event(&e);
          if(stop){disconnect();break;}
        }

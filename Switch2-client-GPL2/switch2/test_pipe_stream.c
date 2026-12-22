@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -12,6 +13,10 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include "vanilla.h"
+#include "pipe_motion.h"
+#include "motion_sensor.h"
+#include "audio_jitter.h"
+#include <math.h>
 #include "../pipe/protocol/vanilla_pipe_protocol.h"
 static int cmd,hid;
 static int sock(unsigned port){
@@ -31,6 +36,23 @@ static void *peer(void *unused){
  ack=VANILLA_PIPE_CC_CONNECTED;assert(sendto(cmd,&ack,1,0,(void*)&from,sz)==1);
  assert(recvfrom(cmd,&c,sizeof c,0,(void*)&from,&sz)==1&&c.control_code==VANILLA_PIPE_CC_UNBIND);
  return NULL;
+}
+static int32_t s24(const unsigned char *p){
+ uint32_t v=p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16);
+ return (v&0x800000)?(int32_t)(v|0xff000000u):(int32_t)v;
+}
+static int16_t s16(const unsigned char *p){return (int16_t)(p[0]|((uint16_t)p[1]<<8));}
+static void check_motion(bool enabled){
+ unsigned char b[512];
+ const int expected[6]={7845,3922,-1961,5775,11550,-23100};
+ for(int tries=0;tries<100;tries++){
+   ssize_t r=recv(hid,b,sizeof b,0);assert(r==128);
+   int v[]={s16(b+15),s16(b+17),s16(b+19),s24(b+21),s24(b+24),s24(b+27)};
+   bool ok=true;
+   for(int i=0;i<6;i++)if(abs(v[i]-(enabled?expected[i]:0))>1)ok=false;
+   if(ok)return;
+ }
+ assert(!"motion sample not observed on UDP HID wire");
 }
 static uint16_t get_input(void){
  unsigned char b[512];
@@ -52,22 +74,34 @@ int main(void){
    vanilla_set_button(VANILLA_BTN_A,1);
    uint16_t held=0;for(int tries=0;tries<100&&!held;tries++)held=get_input();
    assert(held==0x8000);
+   LanInput motion={0};
+   const float accel[]={0.5f,-0.25f, -1.0f},gyro[]={0.25f,-0.5f,0.125f};
+   assert(motion_convert_sample(accel,gyro,1,&motion));
+   pipe_motion_submit(&motion);
+   check_motion(true);
+   motion.motion_valid=false;pipe_motion_submit(&motion);check_motion(false);
    struct sockaddr_in a={.sin_family=AF_INET,.sin_port=htons(PORT_AUD),.sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
-   unsigned char pcm[]={0,0,0,4,0,0,0,0,1,2,3,4};
+   unsigned char pcm[8+AJ_BYTES]={0};
+   pcm[2]=(AJ_BYTES>>8)&255;pcm[3]=AJ_BYTES&255;
+   for(unsigned k=8;k<sizeof pcm;k++)pcm[k]=(unsigned char)(k*17u);
+   AudioJitter jitter;aj_reset(&jitter);
    assert(sendto(cmd,pcm,sizeof pcm,0,(void*)&a,sizeof a)==sizeof pcm);
    bool audio=false;
    for(int tries=0;tries<8&&!audio;tries++){
       assert(vanilla_wait_event(&e));
-      if(e.type==VANILLA_EVENT_AUDIO){assert(e.size==4&&!memcmp(e.data,pcm+8,4));audio=true;}
+      if(e.type==VANILLA_EVENT_AUDIO){assert(e.size==AJ_BYTES&&!memcmp(e.data,pcm+8,AJ_BYTES));
+         aj_push(&jitter,e.data,e.size,1,false,0);assert(aj_count(&jitter)==1);
+         assert(!memcmp(aj_slot(&jitter,0)->pcm,pcm+8,AJ_BYTES));audio=true;}
       vanilla_free_event(&e);
    }
-   assert(audio);
+   assert(audio);motion.motion_valid=true;pipe_motion_submit(&motion);check_motion(true);
    vanilla_stop();assert(!pthread_join(t,NULL));
    /* Stop emits a final best-effort neutral packet, before sockets close. */
    unsigned char d[512];ssize_t n;uint16_t last=0xffff;unsigned count=0;
-   while((n=recv(hid,d,sizeof d,MSG_DONTWAIT))>0){assert(n>4);last=(uint16_t)((d[2]<<8)|d[3]);count++;}
+   while((n=recv(hid,d,sizeof d,MSG_DONTWAIT))>0){assert(n==128);last=(uint16_t)((d[2]<<8)|d[3]);count++;}
    assert(count>0&&last==0&&(errno==EAGAIN||errno==EWOULDBLOCK));
+   for(unsigned k=15;k<30;k++) assert(d[k]==0);
  }
  close(cmd);close(hid);
- puts("PASS: Pipe connect/controls/PCM/neutral stop/reconnect twice");
+ puts("PASS: Pipe connect/controls/6-axis wire/PCM jitter/neutral stop/reconnect twice");
 }
