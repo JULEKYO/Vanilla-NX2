@@ -60,6 +60,60 @@ static uint16_t get_input(void){
  ssize_t r=recv(hid,b,sizeof b,0);assert(r>4);
  return (uint16_t)((b[2]<<8)|b[3]);
 }
+/* Actual legacy GamePad video envelope, not real H264 picture data. */
+static void video_send(unsigned seq,unsigned flags,bool idr,unsigned declared,const uint8_t *payload,size_t n){
+ assert(n<=2047&&declared<=2047&&seq<1024);
+ uint8_t b[16+2047]={0};
+ uint16_t w0=(uint16_t)(reverse_bits(seq,10)<<6),w1=(uint16_t)(flags|(reverse_bits(declared,11)<<5));
+ b[0]=(uint8_t)reverse_bits(w0&255,8);b[1]=(uint8_t)reverse_bits(w0>>8,8);
+ b[2]=(uint8_t)reverse_bits(w1&255,8);b[3]=(uint8_t)reverse_bits(w1>>8,8);
+ if(idr)b[8]=0x80;
+ if(n)memcpy(b+16,payload,n);
+ struct sockaddr_in a={.sin_family=AF_INET,.sin_port=htons(PORT_VID),.sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
+ assert(sendto(cmd,b,16+n,0,(void*)&a,sizeof a)==(ssize_t)(16+n));
+}
+static void no_video(void){
+ for(unsigned i=0;i<120;i++){
+   vanilla_event_t e;while(vanilla_poll_event(&e)){assert(e.type!=VANILLA_EVENT_VIDEO);vanilla_free_event(&e);}
+   usleep(1000);
+ }
+}
+static void expect_idr(void){
+ uint8_t expected[512];size_t prefix=vanilla_generate_h264_header(expected,sizeof expected);
+ const uint8_t tail[]={0,0,0,1,0x25,0xb8,4,0xff,0x11,0x22,0x33,0x44};
+ assert(prefix+sizeof tail<=sizeof expected);memcpy(expected+prefix,tail,sizeof tail);
+ for(unsigned i=0;i<500;i++){
+   vanilla_event_t e;while(vanilla_poll_event(&e)){
+     if(e.type==VANILLA_EVENT_VIDEO){assert(e.size==prefix+sizeof tail&&!memcmp(e.data,expected,e.size));vanilla_free_event(&e);return;}
+     vanilla_free_event(&e);
+   }
+   usleep(1000);
+ }
+ assert(!"expected multipart IDR not emitted");
+}
+/* Exact previous native assembler limit: 42000 raw payload bytes.
+ * All zeros force worst-case Annex B emulation prevention expansion. */
+static void max_video(void){
+ uint8_t expected[65536],zeros[2047]={0};size_t n=vanilla_generate_h264_header(expected,sizeof expected);
+ const uint8_t slice[]={0,0,0,1,0x25,0xb8,4,0xff};memcpy(expected+n,slice,sizeof slice);n+=sizeof slice;
+ expected[n++]=0;expected[n++]=0;
+ for(unsigned k=2;k<42000;k++){
+   if(expected[n-2]==0&&expected[n-1]==0)expected[n++]=3;
+   expected[n++]=0;
+ }
+ assert(n<sizeof expected);
+ for(unsigned k=0;k<21;k++){
+   unsigned bytes=k==20?1060:2047;video_send(200+k,k==0?2:(k==20?8:0),true,bytes,zeros,bytes);
+ }
+ for(unsigned i=0;i<500;i++){
+   vanilla_event_t e;while(vanilla_poll_event(&e)){
+     if(e.type==VANILLA_EVENT_VIDEO){assert(e.size==n&&!memcmp(e.data,expected,n));vanilla_free_event(&e);return;}
+     vanilla_free_event(&e);
+   }
+   usleep(1000);
+ }
+ assert(!"valid 42000-byte IDR not emitted");
+}
 int main(void){
  cmd=sock(VANILLA_PIPE_CMD_SERVER_PORT);hid=sock(PORT_HID-100);
  vanilla_bssid_t bssid={.bssid={42}};vanilla_psk_t psk={.psk={7}};
@@ -72,6 +126,27 @@ int main(void){
    assert(vanilla_wait_event(&e)&&e.type==VANILLA_EVENT_ERROR&&e.size==sizeof st);
    memcpy(&st,e.data,sizeof st);vanilla_free_event(&e);assert(st==VANILLA_ERR_CONNECTED);
    assert(get_input()==0);
+   const uint8_t first[]={0x11,0x22},last_fragment[]={0x33,0x44};
+   /* First packet in a new session cannot finish a previous partial frame. */
+   if(j) {video_send(10,8,false,2,last_fragment,2);no_video();}
+   /* UDP datagram is one byte shorter than its advertised payload. */
+   video_send(1,2|8,true,2,first,1);no_video();
+   /* Wrap 10-bit sequence counter. Only first fragment announces IDR. */
+   video_send(1022,2,true,2,first,2);video_send(0,8,false,1,last_fragment+1,1);
+   video_send(1023,0,false,1,last_fragment,1);expect_idr();
+   /* Repeated orphan end cannot replay a completed frame. */
+   video_send(0,8,false,2,last_fragment,2);no_video();
+   max_video();
+   /* Bound frame memory under a large incomplete assembly. The next IDR
+      must recover after exceeding the 42000-byte pool. */
+   uint8_t large[2047];memset(large,0x55,sizeof large);
+   for(unsigned k=0;k<21;k++)video_send(20+k,k==0?2:(k==20?8:0),k==0,sizeof large,large,sizeof large);
+   no_video();
+   video_send(50,2,true,2,first,2);video_send(51,8,false,2,last_fragment,2);expect_idr();
+   /* Leave a partial frame for the next reconnect. */
+   video_send(9,2,true,2,first,2);no_video();
+   /* The intentional waits queued neutral HID reports; drain old snapshots. */
+   {uint8_t stale[512];while(recv(hid,stale,sizeof stale,MSG_DONTWAIT)>0){}}
    vanilla_set_button(VANILLA_BTN_A,1);
    uint16_t held=0;for(int tries=0;tries<100&&!held;tries++)held=get_input();
    assert(held==0x8000);
@@ -87,32 +162,15 @@ int main(void){
    for(unsigned k=8;k<sizeof pcm;k++)pcm[k]=(unsigned char)(k*17u);
    AudioJitter jitter;aj_reset(&jitter);
    assert(sendto(cmd,pcm,sizeof pcm,0,(void*)&a,sizeof a)==sizeof pcm);
-   /* Synthetic Wii U-style IDR envelope validates exact assembled Annex B bytes;
-    * not a decodable picture or real RF. */
-   unsigned char video[20]={0};
-   uint16_t w0=(uint16_t)(reverse_bits(1,10)<<6),w1=(uint16_t)(2|8|(reverse_bits(4,11)<<5));
-   video[0]=(unsigned char)reverse_bits(w0&255,8);video[1]=(unsigned char)reverse_bits(w0>>8,8);
-   video[2]=(unsigned char)reverse_bits(w1&255,8);video[3]=(unsigned char)reverse_bits(w1>>8,8);
-   video[8]=0x80;video[16]=0x11;video[17]=0x22;video[18]=0x33;video[19]=0x44;
-   a.sin_port=htons(PORT_VID);
-   assert(sendto(cmd,video,sizeof video,0,(void*)&a,sizeof a)==sizeof video);
-   bool audio=false,got_video=false;
-   for(int tries=0;tries<12&&!(audio&&got_video);tries++){
+   bool audio=false;
+   for(int tries=0;tries<8&&!audio;tries++){
       assert(vanilla_wait_event(&e));
       if(e.type==VANILLA_EVENT_AUDIO){assert(e.size==AJ_BYTES&&!memcmp(e.data,pcm+8,AJ_BYTES));
          aj_push(&jitter,e.data,e.size,1,false,0);assert(aj_count(&jitter)==1);
          assert(!memcmp(aj_slot(&jitter,0)->pcm,pcm+8,AJ_BYTES));audio=true;}
-      if(e.type==VANILLA_EVENT_VIDEO){
-         uint8_t expected[512];size_t prefix=vanilla_generate_h264_header(expected,sizeof expected);
-         const uint8_t slice_and_payload[]={0,0,0,1,0x25,0xb8,4,0xff,0x11,0x22,0x33,0x44};
-         assert(prefix+sizeof slice_and_payload<=sizeof expected);
-         memcpy(expected+prefix,slice_and_payload,sizeof slice_and_payload);
-         assert(e.size==prefix+sizeof slice_and_payload&&!memcmp(e.data,expected,e.size));
-         got_video=true;
-      }
       vanilla_free_event(&e);
    }
-   assert(audio&&got_video);motion.motion_valid=true;pipe_motion_submit(&motion);check_motion(true);
+   assert(audio);motion.motion_valid=true;pipe_motion_submit(&motion);check_motion(true);
    vanilla_stop();assert(!pthread_join(t,NULL));
    /* Stop emits a final best-effort neutral packet, before sockets close. */
    unsigned char d[512];ssize_t n;uint16_t last=0xffff;unsigned count=0;
@@ -121,5 +179,5 @@ int main(void){
    for(unsigned k=15;k<30;k++) assert(d[k]==0);
  }
  close(cmd);close(hid);
- puts("PASS: Pipe connect/controls/6-axis wire/PCM jitter/exact Annex B bytes/neutral stop/reconnect twice");
+ puts("PASS: Pipe connect/controls/6-axis/PCM, truncated and orphan video rejection, out-of-order wrap multipart IDR, bounded recovery, neutral stop/reconnect twice");
 }
