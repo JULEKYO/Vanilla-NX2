@@ -21,6 +21,20 @@
 static const u8 ap_addr[6]={2,0,1,2,3,4},sta_addr[6]={2,0,1,2,3,5};
 static const char ssid[]="WiiU020001020304";
 void drc_fixture_wps_credential(u8 result_key[32]);
+#ifdef VANILLA_EXPERIMENTAL_CHAIN_HOST
+#include "synthetic_chain_proof.h"
+#include <sys/stat.h>
+void drc_fixture_wps_rejected_symbol(void);
+static void prove_fixtures(const u8 credential[32]){
+ const u8 symbols[4]={0,1,2,3};struct stat st;
+ /* Reject files/terminals/sockets and use only the anonymous pipe supplied
+  * by the test parent. Nothing is printed or stored. */
+ assert(fstat(FIXTURE_PROOF_FD,&st)==0&&S_ISFIFO(st.st_mode));
+ u8 proof[FIXTURE_PROOF_SIZE];fixture_encode(proof,ap_addr,symbols,credential);
+ ssize_t n=write(FIXTURE_PROOF_FD,proof,sizeof proof);fixture_forget(proof,sizeof proof);
+ assert(n==FIXTURE_PROOF_SIZE);close(FIXTURE_PROOF_FD);
+}
+#endif
 struct Frame { bool to_ap; size_t len; u8 data[2048]; };
 struct Pair { struct wpa_authenticator *group; struct wpa_state_machine *ap; struct wpa_sm *sta;
   enum wpa_states state; bool authorized,failed; u8 key[32],ap_tk[16],sta_tk[16],ap_gtk[16],sta_gtk[16],m3_gtk[16];
@@ -136,4 +150,18 @@ static void run(int fault,const u8 credential[32]){
 cleanup:
  wpa_sm_deinit(p.sta);wpa_auth_sta_deinit(p.ap);wpa_deinit(p.group);forced_memzero(&p,sizeof p);
 }
-int main(void){deny_network();wpa_debug_level=MSG_ERROR+1;wpa_debug_show_keys=0;assert(eloop_init()==0);random_init(NULL);u8 credential[32];drc_fixture_wps_credential(credential);test_vector();run(0,credential);run(1,credential);run(2,credential);run(3,credential);run(4,credential);forced_memzero(credential,sizeof credential);random_deinit();eloop_destroy();puts("PASS: real DRC RSN 4-way handshake, matching synthetic pairwise keys and M3 group key delivery, known PTK vector; wrong PMK, truncated EAPOL, invalid MIC and ordinary AKM rejected");return 0;}
+int main(int argc,char **argv){
+ deny_network();wpa_debug_level=MSG_ERROR+1;wpa_debug_show_keys=0;assert(eloop_init()==0);random_init(NULL);
+ u8 credential[32]={0};
+#ifdef VANILLA_EXPERIMENTAL_CHAIN_HOST
+ if(argc==2){
+   if(!strcmp(argv[1],"--reject-symbol")){drc_fixture_wps_rejected_symbol();}
+   else if(!strcmp(argv[1],"--reject-rsn")){drc_fixture_wps_credential(credential);run(1,credential);}
+   else if(!strcmp(argv[1],"--fixture-proof")){drc_fixture_wps_credential(credential);test_vector();run(0,credential);prove_fixtures(credential);}
+   else return 2;
+   forced_memzero(credential,sizeof credential);random_deinit();eloop_destroy();return 0;
+ }
+#endif
+ (void)argv;assert(argc==1);drc_fixture_wps_credential(credential);test_vector();run(0,credential);run(1,credential);run(2,credential);run(3,credential);run(4,credential);
+ forced_memzero(credential,sizeof credential);random_deinit();eloop_destroy();puts("PASS: real DRC RSN 4-way handshake, matching synthetic pairwise keys and M3 group key delivery, known PTK vector; wrong PMK, truncated EAPOL, invalid MIC and ordinary AKM rejected");return 0;
+}

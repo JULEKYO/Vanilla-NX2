@@ -156,3 +156,5 @@ The next host-only test chains actual WPS credentials to the original protected 
 See [USB read-only diagnostic](usb-readonly-probe/README.md): a standalone
 public USB-HS query yielded an unavailable/denied result on one Switch 2.
 It does not prove absence of internal hardware or provide a radio backend.
+
+The complete synthetic offline-auth to loopback GamePad transport regression is in [END-TO-END-HOST.md](END-TO-END-HOST.md). This is not a physical direct connection.

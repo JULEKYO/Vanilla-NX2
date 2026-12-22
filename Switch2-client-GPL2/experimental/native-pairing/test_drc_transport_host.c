@@ -15,6 +15,10 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#ifdef VANILLA_EXPERIMENTAL_CHAIN_HOST
+#include "synthetic_chain_proof.h"
+#include <sys/wait.h>
+#endif
 typedef struct { DrcLinkReport report; atomic_bool valid;
  atomic_uint opened,released; bool wrong_socket; } Fake;
 static const uint8_t selected[]={221,15,0xa4,0xc0,0xe1,0xf4,0x10,0x41,0,1,1,0x10,0x12,0,2,0,0};
@@ -24,7 +28,7 @@ static void addr(struct sockaddr_in *a,unsigned port){
  *a=(struct sockaddr_in){.sin_family=AF_INET,.sin_port=htons(port),.sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
 }
 static int bound(unsigned port){
- int fd=socket(AF_INET,SOCK_DGRAM,0);assert(fd>=0);
+ int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);assert(fd>=0);
  struct sockaddr_in a;addr(&a,port);assert(bind(fd,(void*)&a,sizeof a)==0);
  struct timeval t={.tv_sec=3};assert(setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&t,sizeof t)==0);return fd;
 }
@@ -36,18 +40,45 @@ static int endpoint(void *ctx,uint16_t local,uint16_t peer){
 }
 static void release(void *ctx){Fake *f=ctx;atomic_fetch_add(&f->released,1);}
 static const DrcHostBackend ops={inspect,endpoint,release};
+#ifdef VANILLA_EXPERIMENTAL_CHAIN_HOST
+static const char *auth_fixture_path;
+/* Execute only the separate build-time synthetic fixture. Its seccomp guard
+ * remains installed in that child; loopback sockets are used only here. */
+static bool run_auth_fixture(const char *mode,uint8_t key[32]){
+ int io[2];assert(pipe(io)==0);pid_t child=fork();assert(child>=0);
+ if(child==0){close(io[0]);if(io[1]!=FIXTURE_PROOF_FD){if(dup2(io[1],FIXTURE_PROOF_FD)<0)_exit(126);close(io[1]);}
+   execl(auth_fixture_path,auth_fixture_path,mode,(char *)NULL);_exit(127);}
+ close(io[1]);uint8_t proof[FIXTURE_PROOF_SIZE+1]={0};size_t len=0;
+ while(len<sizeof proof){ssize_t n=read(io[0],proof+len,sizeof proof-len);if(n<0&&errno==EINTR)continue;if(n<=0)break;len+=(size_t)n;}
+ close(io[0]);int status=0;assert(waitpid(child,&status,0)==child);
+ assert(WIFEXITED(status)&&WEXITSTATUS(status)==0);
+ bool ok=len==FIXTURE_PROOF_SIZE&&fixture_decode(proof,mac,symbols,key);
+ fixture_forget(proof,sizeof proof);if(!ok)fixture_forget(key,32);return ok;
+}
+#endif
 static DrcPair make_ready(Fake *f,uint64_t lifetime){
+ static uint64_t generation=123;
  memset(f,0,sizeof *f);atomic_init(&f->valid,true);atomic_init(&f->opened,0);atomic_init(&f->released,0);
  uint64_t now=drc_host_monotonic_ms();
  f->report=(DrcLinkReport){.local_ipv4={192,168,1,11},.peer_ipv4={192,168,1,10},.backend_auth_verified=true,
-  .backend_route_bound=true,.binding_generation=123,.valid_until_ms=now+lifetime};
+  .backend_route_bound=true,.binding_generation=++generation,.valid_until_ms=now+lifetime};
  memcpy(f->report.bssid,mac,6);
  DrcCandidate c={.frequency_mhz=5180,.beacon_ies=selected,.beacon_len=sizeof selected};
  memcpy(c.bssid,mac,6);
- DrcPair p;DrcWpsRequest q;DrcAssocRequest a;uint8_t key[32];memset(key,0x55,32);
+ DrcPair p;DrcWpsRequest q;DrcAssocRequest a;uint8_t key[32]={0};
  drc_pair_init(&p);assert(drc_pair_begin(&p,DRC_CAP_ALL,&c,true,now));
  assert(drc_pair_pin(&p,symbols,now,&q));drc_wps_forget(&q);
+#ifdef VANILLA_EXPERIMENTAL_CHAIN_HOST
+ assert(run_auth_fixture("--fixture-proof",key));
+ /* Fresh, synthetic mock lease only AFTER validated isolated WPS/RSN child. */
+ now=drc_host_monotonic_ms();f->report.valid_until_ms=now+lifetime;
+#else
+ memset(key,0x55,32);
+#endif
  assert(drc_pair_credentials(&p,mac,key,32,true,now,&a));drc_assoc_forget(&a);
+#ifdef VANILLA_EXPERIMENTAL_CHAIN_HOST
+ fixture_forget(key,sizeof key);
+#endif
  assert(drc_pair_link(&p,&f->report,now));return p;
 }
 static void send_client(int fd,unsigned port,const void *p,size_t n){
@@ -67,7 +98,32 @@ static void connected(void){
  memcpy(&code,e.data,sizeof code);vanilla_free_event(&e);assert(code==VANILLA_ERR_CONNECTED);
 }
 static void drain(int fd){uint8_t b[512];while(recv(fd,b,sizeof b,MSG_DONTWAIT)>0){}}
-int main(void){
+int main(int argc,char **argv){
+#ifdef VANILLA_EXPERIMENTAL_CHAIN_HOST
+ assert(argc==2);auth_fixture_path=argv[1];
+ /* Reject malformed/cross-candidate/cross-selection proof before use. */
+ uint8_t sample[FIXTURE_PROOF_SIZE],sample_key[32];memset(sample_key,0x55,32);
+ fixture_encode(sample,mac,symbols,sample_key);assert(fixture_decode(sample,mac,symbols,sample_key));
+ const unsigned corruption[]={0,8,14,18};for(unsigned k=0;k<4;k++){
+   sample[corruption[k]]^=1;assert(!fixture_decode(sample,mac,symbols,sample_key));
+   for(unsigned j=0;j<32;j++)assert(sample_key[j]==0);sample[corruption[k]]^=1;
+ }
+ fixture_forget(sample,sizeof sample);fixture_forget(sample_key,sizeof sample_key);
+ /* Wrong selections and failed protection never produce a proof or acquire
+  * a mock endpoint. This check precedes all loopback socket creation. */
+ for(unsigned i=0;i<2;i++){
+   DrcCandidate c={.frequency_mhz=5180,.beacon_ies=selected,.beacon_len=sizeof selected};memcpy(c.bssid,mac,6);
+   DrcPair p;DrcWpsRequest q;uint8_t key[32]={0};Fake denied={0};atomic_init(&denied.opened,0);
+   uint64_t now=drc_host_monotonic_ms();drc_pair_init(&p);assert(drc_pair_begin(&p,DRC_CAP_ALL,&c,true,now));
+   uint8_t chosen[4];memcpy(chosen,symbols,4);if(!i)chosen[0]=3;
+   assert(drc_pair_pin(&p,chosen,now,&q));drc_wps_forget(&q);
+   assert(!run_auth_fixture(i?"--reject-rsn":"--reject-symbol",key));
+   drc_pair_fail(&p);assert(drc_transport_start_host(&p,&ops,&denied)==VANILLA_ERR_INVALID_ARGUMENT);
+   assert(atomic_load(&denied.opened)==0);fixture_forget(key,sizeof key);
+ }
+#else
+ (void)argv;assert(argc==1);
+#endif
  /* Control-plane socket deliberately bound to prove no Pipe CONNECT, SYNC
   * or UNBIND datagram reaches it; only the 5 existing packet endpoints. */
  int pipe=bound(VANILLA_PIPE_CMD_SERVER_PORT),vid=bound(PORT_VID-100),msg=bound(PORT_MSG-100),
@@ -114,7 +170,8 @@ int main(void){
  }
  assert(got_motion);
  /* Actual existing AudioPacket parser, one synthetic 4-byte PCM frame. */
- const uint8_t pcm[]={0,0,0,4,0,0,0,0,1,2,3,4};
+ uint8_t pcm[8+512]={0};pcm[2]=2; /* 128 signed stereo frames */
+ for(unsigned i=8;i<sizeof pcm;i++)pcm[i]=(uint8_t)(i*17u);
  send_client(aud,PORT_AUD,pcm,sizeof pcm);
  /* Actual Command parser sends ACK for an unknown benign query. */
  CmdHeader request={.packet_type=PACKET_TYPE_REQUEST,.query_type=0xffff,.seq_id=73};
@@ -132,7 +189,7 @@ int main(void){
  bool got_audio=false,got_video=false;vanilla_event_t e;
  for(unsigned i=0;i<12&&!(got_audio&&got_video);i++){
   assert(vanilla_wait_event(&e));
-  if(e.type==VANILLA_EVENT_AUDIO){assert(e.size==4&&!memcmp(e.data,pcm+8,4));got_audio=true;}
+  if(e.type==VANILLA_EVENT_AUDIO){assert(e.size==sizeof pcm-8&&!memcmp(e.data,pcm+8,sizeof pcm-8));got_audio=true;}
   if(e.type==VANILLA_EVENT_VIDEO){
     uint8_t expected[512];size_t prefix=vanilla_generate_h264_header(expected,sizeof expected);
     const uint8_t slice_and_payload[]={0,0,0,1,0x25,0xb8,4,0xff,0x11,0x22,0x33,0x44};
@@ -157,4 +214,7 @@ int main(void){
  assert(recv(pipe,b,sizeof b,MSG_DONTWAIT)<0&&(errno==EAGAIN||errno==EWOULDBLOCK));
  close(pipe);close(vid);close(msg);close(hid);close(aud);close(cmd);
  puts("PASS: verified one-shot host lease, exact connected UDP five-port mapping, existing HID/six-axis/PCM/command/video-event pipeline, neutral stop, reconnect, wrong route/port/expiry/loss, no Pipe handshake");
+#ifdef VANILLA_EXPERIMENTAL_CHAIN_HOST
+ puts("PASS: synthetic symbols -> actual isolated WPS/RSN -> fresh MOCK lease -> GamePad packet pipeline; wrong symbol/RSN opened no endpoints; no real radio");
+#endif
 }

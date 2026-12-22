@@ -13,10 +13,12 @@ trap 'rm -rf -- "$work"' EXIT
 tar --extract --gzip --file "$archive" --directory "$work" --no-same-owner
 h="$work/drc-hostap-a2f705daa143791180754100194c91714f7e8801"
 flags=(-O2)
+chain_flags=()
+if [[ ${CHAIN:-0} == 1 ]]; then chain_flags=(-DVANILLA_EXPERIMENTAL_CHAIN_HOST); fi
 if [[ ${SANITIZE:-0} == 1 ]]; then
  flags=(-O1 -g -fsanitize=address,undefined)
 fi
-"${CC:-cc}" -std=gnu11 -D_GNU_SOURCE "${flags[@]}" -Wno-deprecated-declarations -ffunction-sections -fdata-sections \
+"${CC:-cc}" -std=gnu11 -D_GNU_SOURCE "${flags[@]}" "${chain_flags[@]}" -Wno-deprecated-declarations -ffunction-sections -fdata-sections \
  -DVANILLA_EXPERIMENTAL_RSN_HOST -DVANILLA_EXPERIMENTAL_WPS_HOST -DVANILLA_EXPERIMENTAL_WPS_EMBED \
  -DCONFIG_WPS -DCONFIG_TENDONIN -I"$h/src" -I"$h/src/utils" -I"$root" \
  "$root/test_rsn_offline.c" "$root/test_wps_offline.c" "$root/drc_pairing.c" \
@@ -28,3 +30,10 @@ fi
  "$h"/src/crypto/{crypto_openssl,random,sha1-prf,sha256-prf,sha256-kdf,sha256,dh_groups}.c \
  -Wl,--gc-sections -lcrypto -o "$work/test-rsn-offline"
 timeout 15 "$work/test-rsn-offline"
+if [[ ${CHAIN:-0} == 1 ]]; then
+ lib="$root/../../lib"
+ "${CC:-cc}" -std=gnu11 "${flags[@]}" -pthread -DVANILLA_EXPERIMENTAL_DIRECT_HOST -DVANILLA_EXPERIMENTAL_CHAIN_HOST -I"$lib" \
+   "$root/drc_pairing.c" "$root/drc_transport_host.c" "$root/test_drc_transport_host.c" \
+   "$lib/vanilla.c" "$lib/util.c" "$lib"/gamepad/*.c -lm -o "$work/test-drc-chain-host"
+ timeout 40 "$work/test-drc-chain-host" "$work/test-rsn-offline"
+fi

@@ -111,6 +111,9 @@ static void deny_network(void){
 /* For the separate offline RSN fixture only: one known synthetic enrollee
  * registration can pass the actual validated callback key in memory. */
 void drc_fixture_wps_credential(u8 result_key[32]){assert(result_key);run(0,result_key);}
+#if defined(VANILLA_EXPERIMENTAL_CHAIN_HOST)
+void drc_fixture_wps_rejected_symbol(void){run(1,NULL);}
+#endif
 #else
 int main(void){
  deny_network();
