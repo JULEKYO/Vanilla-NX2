@@ -34,7 +34,7 @@ int main(void){
     STEP(22000,0,149,1,0); // uint32 time rollover
     // Every visible home/setup action is reachable by D-pad/analog.
     unsigned f=0,seen=0;
-    for(unsigned b=0;b<UI_BACKEND_COUNT;b++)for(unsigned page=0;page<=UI_SETUP;page++){
+    for(unsigned b=0;b<UI_BACKEND_COUNT;b++)for(unsigned page=0;page<=UI_QOL;page++){
         UiState u={.page=page,.backend=b};
         unsigned n=ui_action_count(&u); assert(n>0&&n<=8);
         seen=1;for(unsigned r=0;r<n;r++)for(unsigned i=0;i<n;i++)if(seen&(1u<<i)){

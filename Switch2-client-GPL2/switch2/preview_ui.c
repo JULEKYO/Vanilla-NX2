@@ -17,18 +17,19 @@ int main(int argc,char **argv){
     s.availability[UI_BACKEND_LAN]="Requires the compatible Wii U homebrew input and video plugins.";
     s.availability[UI_BACKEND_PIPE]="Requires the existing Vanilla Pipe service on a Linux bridge.";
     s.backend_ready[UI_BACKEND_CEMU]=true;s.availability[UI_BACKEND_CEMU]="PC: start Vanilla Cemu Bridge and open Separate GamePad view.";
-    s.focus=1;s.sharp_filter=true;
+    s.focus=1;s.sharp_filter=true;s.qol=qol_defaults(true);
     if(argc>1&&strcmp(argv[1],"pair")==0){s.page=UI_PAIR_SYMBOLS;s.count=2;s.code=13;s.backend=UI_BACKEND_PIPE;}
     else if(argc>1&&strcmp(argv[1],"wait")==0){s.page=UI_CONNECT_WAIT;s.note="Contacting the Wii U input and stream plugins...";}
     else if(argc>1&&strcmp(argv[1],"native")==0){s.backend=UI_BACKEND_NATIVE;s.focus=0;s.note="Direct radio blocked: Wii U-specific authentication not exposed.";}
     else if(argc>1&&strcmp(argv[1],"cemu")==0){s.backend=UI_BACKEND_CEMU;s.focus=3;s.note="PC = TV, Switch = GamePad.";}
     if(argc>1&&strncmp(argv[1],"setup",5)==0){s.page=UI_SETUP;s.focus=0;if(argv[1][5])s.backend=(UiBackend)(argv[1][5]-'0');}
+    if(argc>1&&strncmp(argv[1],"qol",3)==0){s.page=UI_QOL;s.focus=0;s.backend=UI_BACKEND_CEMU;s.note="Tap a setting or press A to cycle.";if(argv[1][3]=='3'){s.qol.filter=QOL_BICUBIC;s.qol.fps=30;s.qol.volume=50;s.qol.menu_music=false;}}
     ui_render(p,stride,&s);
     for(unsigned y=0;y<UI_HEIGHT;y++){
         for(unsigned x=0;x<UI_WIDTH;x++)assert(p[y*stride+x*4+3]==255);
         for(unsigned x=UI_WIDTH*4;x<stride;x++)assert(p[y*stride+x]==0x5a);
     }
-    if(s.page<=UI_SETUP){
+    if(s.page<=UI_QOL){
         unsigned n=ui_action_count(&s),seen=0;
         for(int y=0;y<UI_HEIGHT;y+=7)for(int x=0;x<UI_WIDTH;x+=7){
           UiAction a=ui_hit(&s,x,y);for(unsigned i=0;i<n;i++)if(a==ui_select_action(&s,i))seen|=1u<<i;
