@@ -45,6 +45,18 @@ MenuMove menu_nav_update(MenuNav *s,int32_t raw_x,int32_t raw_y,uint32_t now){
     }
     return (MenuMove){0};
 }
+void menu_controls_reset(MenuControls *s){*s=(MenuControls){0};}
+MenuMove menu_controls_update(MenuControls *s,int32_t x,int32_t y,
+    bool left,bool right,bool up,bool down,uint32_t now){
+    bool digital=left||right||up||down;
+    MenuMove d=menu_nav_update(&s->dpad,32767*((int)right-(int)left),
+        32767*((int)up-(int)down),now);
+    if(digital){
+        menu_nav_reset(&s->stick);
+        return d;
+    }
+    return menu_nav_update(&s->stick,x,y,now);
+}
 unsigned menu_pair_move(unsigned focus,MenuMove m){
     focus%=4;
     int direction=m.dx?m.dx:m.dy;

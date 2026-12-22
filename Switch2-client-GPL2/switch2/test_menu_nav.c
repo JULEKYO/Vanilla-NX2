@@ -32,6 +32,26 @@ int main(void){
     STEP(22000,0,UINT32_MAX-200,1,0);
     STEP(22000,0,148,0,0);
     STEP(22000,0,149,1,0); // uint32 time rollover
+    // Combined menu sources: held across entry requires neutral, repeat
+    // occurs at the same rate as analogue, no duplicate/double input.
+    MenuControls c={0};
+#define DIGITAL(x,y,l,r,u,d,t,dx_,dy_) do { MenuMove m=menu_controls_update(&c,x,y,l,r,u,d,t);assert(m.dx==(dx_)&&m.dy==(dy_)); }while(0)
+    DIGITAL(0,0,0,1,0,0,0,0,0);
+    DIGITAL(0,0,0,0,0,0,1,0,0);
+    DIGITAL(0,0,0,1,0,0,10,1,0);
+    DIGITAL(-32767,0,0,1,0,0,359,0,0);
+    DIGITAL(-32767,0,0,1,0,0,360,1,0);
+    DIGITAL(-32767,0,0,1,0,0,485,1,0);
+    DIGITAL(-32767,0,0,0,0,0,490,0,0);
+    DIGITAL(0,0,0,0,0,0,500,0,0);
+    DIGITAL(-32767,0,0,0,0,0,501,-1,0);
+    DIGITAL(-32767,0,0,0,1,0,502,0,-1);
+    DIGITAL(-32767,0,0,0,1,0,4000,0,-1);
+    DIGITAL(-32767,0,0,0,1,0,4001,0,0);
+    menu_controls_reset(&c);
+    DIGITAL(0,0,0,0,1,0,4002,0,0);
+    DIGITAL(0,0,0,0,0,0,4003,0,0);
+    DIGITAL(0,0,1,0,0,0,4004,-1,0);
     // Every visible home/setup action is reachable by D-pad/analog.
     unsigned f=0,seen=0;
     for(unsigned b=0;b<UI_BACKEND_COUNT;b++)for(unsigned page=0;page<=UI_QOL;page++){

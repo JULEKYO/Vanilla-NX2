@@ -901,7 +901,7 @@ int main(void){
  vanilla_install_logger(quiet);load();refresh_network();
  padConfigureInput(1,HidNpadStyleSet_NpadStandard);PadState pad;padInitializeDefault(&pad);hidInitializeTouchScreen();
  bool touch_down=false, quit=false, tried_pipe_audio=false;
- MenuNav menu_nav={0};
+ MenuControls menu_nav={0};
  while(appletMainLoop()&&!quit){
    bool lan_work=false;
    padUpdate(&pad);u64 down=padGetButtonsDown(&pad),held=padGetButtons(&pad);
@@ -914,14 +914,12 @@ int main(void){
    if(in_menu&&appletGetFocusState()==AppletFocusState_InFocus){
      HidAnalogStickState stick=padGetStickPos(&pad,0);
      uint32_t menu_ms=(uint32_t)(armTicksToNs(armGetSystemTick())/1000000u);
-     move=menu_nav_update(&menu_nav,stick.x,stick.y,menu_ms);
-     /* Physical D-pad takes priority, and simultaneous analog/D-pad never
-        causes a double movement. Gameplay still forwards the raw stick. */
-     MenuMove dpad={
-       .dx=!!(down&HidNpadButton_Right)-!!(down&HidNpadButton_Left),
-       .dy=!!(down&HidNpadButton_Down)-!!(down&HidNpadButton_Up)};
-     if(dpad.dx||dpad.dy)move=dpad;
-   }else menu_nav_reset(&menu_nav);
+     /* Both navigation sources repeat with the same timing. D-pad has
+        priority even while held, and gameplay still receives raw input. */
+     move=menu_controls_update(&menu_nav,stick.x,stick.y,
+       !!(held&HidNpadButton_Left),!!(held&HidNpadButton_Right),
+       !!(held&HidNpadButton_Up),!!(held&HidNpadButton_Down),menu_ms);
+   }else menu_controls_reset(&menu_nav);
    if(mode==MODE_HOME||mode==MODE_SETUP||mode==MODE_QOL){
      UiState state=make_ui();
      if(move.dx||move.dy){focus=ui_move_focus(&state,focus,move.dx,move.dy);dirty=true;}
@@ -941,14 +939,14 @@ int main(void){
        else if((down&HidNpadButton_R)&&(backend==UI_BACKEND_PIPE||backend==UI_BACKEND_NATIVE))a=UI_ACTION_NEXT_REGION;
      }
      if(a==UI_ACTION_NONE&&(down&HidNpadButton_A))a=ui_select_action(&state,focus);
-     if(a!=UI_ACTION_NONE){focus=action_focus(a,focus);home_action(a,&quit);menu_nav_reset(&menu_nav);tried_pipe_audio=false;}
+     if(a!=UI_ACTION_NONE){focus=action_focus(a,focus);home_action(a,&quit);menu_controls_reset(&menu_nav);tried_pipe_audio=false;}
    }else if(mode==MODE_SYMBOLS){
      if(move.dx||move.dy){pair_focus=menu_pair_move(pair_focus,move);dirty=true;}
      int k=(down&HidNpadButton_X)?0:(down&HidNpadButton_Y)?2:(down&HidNpadButton_R)?3:(down&HidNpadButton_A)?(int)pair_focus:-1;
      if(hit>=UI_ACTION_SPADE&&hit<=UI_ACTION_CLUB)k=hit-UI_ACTION_SPADE;
-     if((down&HidNpadButton_B)||hit==UI_ACTION_CANCEL){mode=MODE_SETUP;focus=0;menu_nav_reset(&menu_nav);dirty=true;}
+     if((down&HidNpadButton_B)||hit==UI_ACTION_CANCEL){mode=MODE_SETUP;focus=0;menu_controls_reset(&menu_nav);dirty=true;}
      else if(k>=0){
-       code=code*10+(unsigned)k;++count;pair_focus=(unsigned)k;menu_nav_reset(&menu_nav);dirty=true;
+       code=code*10+(unsigned)k;++count;pair_focus=(unsigned)k;menu_controls_reset(&menu_nav);dirty=true;
        if(count==4){
          vanilla_set_region(region);int rc=vanilla_sync((uint16_t)code,server);
          if(!rc){menu_stop();mode=MODE_PIPE_PAIR;snprintf(note,sizeof note,"Waiting for the Linux bridge to pair with your Wii U...");}
