@@ -91,6 +91,28 @@ int main(void){
  assert(get_hid(hid)==0);vanilla_set_button(VANILLA_BTN_A,1);uint16_t held=0;
  for(unsigned i=0;i<100&&!held;i++)held=get_hid(hid);
  assert(held==0x8000);
+ /* Verify the stable v0.20.1 atomic motion API feeds the same direct host
+  * packet engine. All six input axes are intentionally distinct. */
+ const float accel[3]={1.0f,-2.0f,3.0f};
+ const float gyro[3]={0.125f,-0.25f,0.5f};
+ vanilla_set_motion(accel,gyro);
+ const uint8_t expected_accel[]={0x60,0x09,0xe0,0xfc,0x40,0x06};
+ bool got_motion=false;
+ for(unsigned i=0;i<100&&!got_motion;i++){
+   uint8_t motion[128];assert(recv(hid,motion,sizeof motion,0)==sizeof motion);
+   /* Exact signed LE accel Z/X/Y, positive roll/pitch and negative yaw.
+    * Gyro encoding scales rad/s to the existing signed 24-bit values. */
+   int32_t values[3];
+   for(unsigned k=0;k<3;k++){
+      uint8_t *q=motion+21+3*k;
+      uint32_t v=q[0]|((uint32_t)q[1]<<8)|((uint32_t)q[2]<<16);
+      values[k]=(int32_t)((v&0x800000)?(v|0xff000000):v);
+   }
+   if(!memcmp(motion+15,expected_accel,sizeof expected_accel)&&
+      values[0]>=3675&&values[0]<=3677&&values[1]>=918&&values[1]<=920&&
+      values[2]>=-1839&&values[2]<=-1837)got_motion=true;
+ }
+ assert(got_motion);
  /* Actual existing AudioPacket parser, one synthetic 4-byte PCM frame. */
  const uint8_t pcm[]={0,0,0,4,0,0,0,0,1,2,3,4};
  send_client(aud,PORT_AUD,pcm,sizeof pcm);
@@ -118,7 +140,7 @@ int main(void){
  vanilla_stop();assert(atomic_load(&f.released)==1);
  uint8_t b[512];ssize_t n;uint16_t last=0xffff;
  while((n=recv(hid,b,sizeof b,MSG_DONTWAIT))>0){assert(n>4);last=(uint16_t)((b[2]<<8)|b[3]);}
- assert(last==0);
+ assert(last==0);for(unsigned i=15;i<30;i++)assert(b[i]==0);
  /* Reconnect and verify expiry/loss shuts the worker and releases once. */
  p=make_ready(&f,5000);assert(drc_transport_start_host(&p,&ops,&f)==VANILLA_SUCCESS);connected();
  atomic_store(&f.valid,false);wait_release(&f);drain(hid);
@@ -128,5 +150,5 @@ int main(void){
  vanilla_stop();assert(atomic_load(&f.released)==1);drain(hid);
  assert(recv(pipe,b,sizeof b,MSG_DONTWAIT)<0&&(errno==EAGAIN||errno==EWOULDBLOCK));
  close(pipe);close(vid);close(msg);close(hid);close(aud);close(cmd);
- puts("PASS: verified one-shot host lease, exact connected UDP five-port mapping, existing HID/PCM/command/video-event pipeline, neutral stop, reconnect, wrong route/port/expiry/loss, no Pipe handshake");
+ puts("PASS: verified one-shot host lease, exact connected UDP five-port mapping, existing HID/six-axis/PCM/command/video-event pipeline, neutral stop, reconnect, wrong route/port/expiry/loss, no Pipe handshake");
 }

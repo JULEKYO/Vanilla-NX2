@@ -259,6 +259,19 @@ int32_t my_VPADRead(VPADChan chan, VPADStatus *buffers, uint32_t count,
         st.tpFiltered2 = touch;
     }
 
+    // Explicit opt-in; old clients send no kind13, so physical motion is
+    // untouched. If remote reports expire, the next real VPADRead resumes
+    // local sensor data. Absolute attitude/direction/magnetometer are not
+    // fabricated; angle is a best-effort relative integrated estimate only.
+    wsu::MotionSample motion;
+    if (wsu::motionInjectionEnabled() && wsu::gRemoteInput.getMotion(wsu::nowMs(),&motion)) {
+        st.accelorometer.acc={motion.accel[0],motion.accel[1],motion.accel[2]};
+        st.accelorometer.magnitude=motion.magnitude;
+        st.accelorometer.variation=motion.variation;
+        st.gyro={motion.gyro[0],motion.gyro[1],motion.gyro[2]};
+        st.angle={motion.relativeAngle[0],motion.relativeAngle[1],motion.relativeAngle[2]};
+    }
+
     if (synthesized) {
         if (outError != nullptr) *outError = VPAD_READ_SUCCESS;
         return 1;

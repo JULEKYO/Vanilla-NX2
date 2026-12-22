@@ -99,7 +99,7 @@ static void send_input(uint32_t now,const LanInput *in){
  if(in&&in->motion_valid)for(unsigned j=0;j<3;j++)put16(b+25+2*j,(uint16_t)in->gyro[j]);
  tx_unlocked(&e[0],INPUT_BUNDLE,b,sizeof b);
  /* Do not alter the legacy 31-byte input payload or HELLO semantics.
-  * Optional extension is sent only in Cemu mode; older bridges ignore it. */
+  * Optional extension is sent in Cemu and Wii U LAN modes; older peers ignore it. */
  if(in&&in->motion_report){
   uint8_t m[22]={0};m[0]=0;m[1]=in->motion_valid?1:0;
   if(in->motion_valid){put64(m+2,in->motion_time_us);

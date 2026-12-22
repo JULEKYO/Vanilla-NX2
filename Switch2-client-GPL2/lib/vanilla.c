@@ -179,6 +179,11 @@ void vanilla_set_button(int button, int32_t value)
     set_button_state(button, value);
 }
 
+void vanilla_set_motion(const float accel[3], const float gyro[3])
+{
+    set_motion_state(accel, gyro);
+}
+
 void vanilla_set_touch(int x, int y)
 {
     set_touch_state(x, y);

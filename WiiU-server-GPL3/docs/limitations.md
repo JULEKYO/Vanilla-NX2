@@ -34,8 +34,12 @@ is v0.1 scope that has a clear path forward.
   solves this; same approach applies.
 - **GamePad touch/motion for remote players.** Touch is injected (mapped
   through raw panel coordinates) but most PC pads have no touch source;
-  gyro fields exist on the wire but are not yet injected. Touch-dependent
-  games are limited by physics, per PLAN.md §8.6.
+  v0.20.1 Vanilla LAN adds experimental opt-in P1 GamePad accel/gyro/relative
+  angle from optional kind13. Invalid/stale samples preserve physical motion;
+  absolute fused orientation/direction, magnetometer and gyro calibration
+  calls are not emulated. P2–P4 still have no motion. Native hardware/game
+  compatibility remains untested. Touch-dependent games are limited by physics,
+  per PLAN.md §8.6.
 - **No rumble return path** (`RUMBLE` is reserved in the protocol).
 - **No NAT traversal.** Remote players need the host to port-forward UDP
   4405 (or a VPN like Tailscale). STUN/hole-punching is Phase 3 polish.

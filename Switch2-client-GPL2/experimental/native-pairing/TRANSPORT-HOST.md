@@ -1,8 +1,7 @@
 # Direct authenticated-lease handoff (HOST-ONLY packet engine test)
 
 This builds on the pure pairing model added on branch v0.21-direct-pairing
-(commit 55d96b2). The stable v0.20 build, UI and real pairing functions are
-unchanged. This is a private Linux localhost test, **not an NRO**, not a
+(commit 55d96b2). The v0.20.1 maintenance merge retains stable transport/UI behavior. This is a Linux localhost test, **not an NRO**, not a
 native radio implementation and not a working physical direct connection.
 It must not be enabled on Switch (the header errors out there).
 
@@ -82,7 +81,8 @@ From Switch2-client-GPL2:
 This runs an authenticated logical lease with a local fake peer:
 - Wrong generation, changed BSSID, cancelled and expired lease before handoff: zero descriptors opened.
 - Wrong UDP peer port: descriptor rejected and lease released.
-- Five valid connected endpoints, actual HID A press and final neutral
+- Five valid connected endpoints, actual HID A press and distinct signed
+  six-axis motion bytes from the stable atomic motion API, final neutral
   stop bytes; actual existing PCM packet→audio event; benign unknown
   command→actual command ACK; one synthetic IDR envelope→video event.
   Synthetic payload is not a decodable picture, no actual video test.

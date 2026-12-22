@@ -172,6 +172,10 @@ void vanilla_stop();
  */
 void vanilla_set_button(int button, int32_t value);
 
+/* Atomically update all six motion axes, acceleration in m/s² and angular
+ * velocity in rad/s in SDL controller axes. NULL clears all axes. */
+void vanilla_set_motion(const float accel[3], const float gyro[3]);
+
 /**
  * Set touch screen coordinates to `x` and `y`
  *

@@ -91,3 +91,35 @@ carrying `(frameId, sliceIndex, sliceCount)`. The receiver reassembles
 with a 4-frame pending window, latest-wins: completing a frame abandons
 every older incomplete frame, and slices at or before the newest
 delivered frame are discarded (`pc/src/core/frame_assembler.cpp`).
+
+
+## Vanilla LAN optional motion extension (v0.20.1)
+
+Independent extension to WSU1 v1, no change to legacy HELLO, CONFIG, audio,
+or 31-byte P1 INPUT_BUNDLE. Kind 13 body is exactly 22 bytes, BE:
+`slot:u8 (=0), valid:u8 (0/1), timestamp_us:u64, accel[3]:i16 (G*2048),
+gyro[3]:i16 (DSU pitch/yaw/roll degrees/sec*16)`. Missing/invalid reports
+leave physical GamePad motion untouched. The Wii U only accepts this packet
+from the same manually allowed private-IP/port peer after acknowledged HELLO,
+master input and P1 enabled, independent motion opt-in enabled. Old servers
+ignore the extension. A repeated sensor timestamp never refreshes freshness
+or integrates twice; out-of-order 16-bit packet sequence is rejected and
+local reception age >=150ms returns to physical VPADRead. Timestamp units
+are sender-local, never compared with the Wii U clock.
+
+Cafe VPAD units/axes:
+- acceleration G: `(-ax, +ay, -az)/2048` (DSU frame);
+- angular velocity turns/sec: `(-pitch, -yaw, +roll)/(16*360)`;
+- magnitude and variation are derived from acceleration;
+- `angle` is bounded relative turns per axis, trapezoid-integrated on distinct
+  timestamp samples, resetting on long gap/invalid/disabled. No absolute
+  orientation fusion, direction-matrix, magnetometer or calibration emulation.
+
+API/layout/reference facts: WUT 1.9.1 vpad/input.h;
+https://github.com/devkitPro/wut/blob/v1.9.1/include/vpad/input.h ; Cemu DSU
+provider and VPAD unit conventions at:
+https://github.com/cemu-project/Cemu/blob/main/src/input/api/DSU/DSUControllerProvider.cpp
+https://github.com/cemu-project/Cemu/blob/main/src/input/motion/MotionSample.h
+No emulator source implementation is reused; native source is GPL3+ and
+this is an independent wire-compatible implementation. Physical orientation
+and game compatibility must still be verified.

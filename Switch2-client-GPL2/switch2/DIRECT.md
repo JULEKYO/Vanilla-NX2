@@ -51,7 +51,7 @@ Ounce raw-radio API was found.
 The v0.21 target is normal Wii U SYNC pairing on the Switch 2, using the
 four symbols shown by the Wii U, followed by reconnecting without a PC or
 additional radio hardware. This remains a development target, not a feature
-of the v0.20 release.
+of the v0.20.1 release.
 
 On a physical Switch 2, separate read-only diagnostics successfully opened
 the network and WLAN service handles and retrieved WLAN firmware-version
@@ -128,3 +128,10 @@ small-hardware bridge, not direct radio pairing between bare consoles.
 - A physical Switch 2 was used for separate read-only service diagnostics.
   The scan, native Wii U authentication, and USB accessory have not been
   verified with real Wii U hardware.
+
+## Switch 2 wireless chipset evidence (December 2026)
+
+- [iFixit's Switch 2 board teardown, step 6](https://www.ifixit.com/Teardown/Nintendo+Switch+2+Chip+ID/188725) identifies the wireless component as MediaTek MT3681AEN. The [community hardware inventory at Switchbrew](https://switchbrew.org/w/index.php?mobileaction=toggle_view_mobile&title=Switch_2%3A_Hardware) associates it with MT7961 and similarity to MT7921LEN. This is useful identification evidence, not confirmation of interchangeable firmware, host interface, register map or driver ABI. The original Switch's Broadcom BCM4356-specific patch is not a suitable direct port to this hardware.
+- The [Vanilla upstream compatibility list](https://github.com/vanilla-wiiu/vanilla/wiki/Wireless-Compatibility), updated December 7, 2026, reports MT7921 as working on Linux. That is evidence that a related chipset under a suitable software stack can support actual GamePad traffic; it does not demonstrate MT3681AEN compatibility or a usable Horizon application API. The same list distinguishes fully working devices from partial results and reports MT7922 as not working, so family membership alone is not sufficient.
+- The [Linux Wireless mt76 documentation](https://wireless.docs.kernel.org/en/latest/en/users/drivers/mediatek.html) lists MT7921 implementations across PCIe, SDIO and USB on Linux. The kernel's [MT7921 Kconfig](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/mediatek/mt76/mt7921/Kconfig) depends on MAC80211 for all three variants; the [USB implementation](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/mediatek/mt76/mt7921/usb.c) likewise integrates with kernel MAC80211 operations. This is a kernel-managed radio stack, not a standalone user-mode library or a documented Switch 2 service ABI. Its availability does not establish a safe drop-in NRO backend.
+- Therefore the next requirement remains a supported Switch 2 API with typed 5 GHz pairing advertisement data, authentic user-selected WPS enrolment, protected DRC association, and verified private-route socket binding. None of these missing operations can be inferred from chipset name or a generic kernel driver. Keep the host-only pairing/transport guard and stable diagnostics unchanged pending authoritative API evidence and a physical Wii U test; do not copy firmware, try unverified service commands or bypass the console's network security.
