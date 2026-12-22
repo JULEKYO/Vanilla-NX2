@@ -277,3 +277,17 @@ Home retains the approved v0.20 pixels exactly. In a supported stream mode open 
 Game volume cycles 0% (mute)/25/50/75/100%. It scales signed PCM only before submitting game audio, with no change to default 100%, packet format, jitter policy or menu playback level. Local menu music may be disabled; source-only builds remain silent unless the user supplies an appropriately licensed optional Ogg Opus local file. Reset changes only video/audio preferences, never addresses, region, pairing or other connection settings. Diagnostics remains opt-in per app launch.
 QoL options are stored separately in two checksummed generation slots `sdmc:/switch/vanilla-nx2-qol.cfg.a/.b` (16 bytes each, no addresses or credentials). The first run inherits existing VNX5 Sharp/Smooth without rewriting pairing; setting a new filter updates the nearest legacy Sharp/Smooth preference for rollback. VNX5 settings stay intact. If both QoL slots are corrupt, safe defaults are used and the app reports the problem. Failed writes leave the active slot and keep the new options for this session. Old versions ignore the new independent file.
 Host tests: `cc -std=c11 -O2 -Wall -Wextra -Werror switch2/qol_settings.c switch2/test_qol.c -o /tmp/test_qol && /tmp/test_qol`, menu navigation and actual renderer/hit tests, 4 filters × 3 source sizes byte-identical direct vs staged output, previous settings and input/audio/transport regression suites. Public native NRO compiled with pinned devkitPro/libounce toolchain. Exact Home pixels compare against prior renderer. Physical v0.20.1 boot, FPS, audio and latency not verified.
+
+## Main development changes after the v0.20.1 release
+
+Holding D-pad directions now repeats at the same 350 ms / 125 ms menu timing as the stick. D-pad takes priority while held; a neutral input is required after opening or changing a modal. Raw gameplay controls are unchanged.
+
+Pipe streaming drains only already-ready events (up to 32 or 8 ms per batch, whichever comes first), decodes all compressed references, and presents the newest decoded frame once per batch. There is no deliberate batching delay. Cemu's existing async receive and scale path is unchanged. The shared GamePad video parser validates actual UDP payload length, holds one bounded assembly independently of the receive ring, uses the first fragment's IDR flag, resets on reconnect, and preserves the existing 42,000-byte raw frame limit. This also applies to the experimental direct transport; it does not implement native radio pairing.
+
+Additional host tests, run from this directory:
+```
+cc -std=c11 -O2 -Wall -Wextra -Werror switch2/test_pipe_batch.c -o /tmp/test_pipe_batch && /tmp/test_pipe_batch
+cc -std=c11 -O2 -Wall -Wextra -Werror switch2/menu_nav.c switch2/ui.c switch2/test_menu_nav.c -lm -o /tmp/test_menu_nav && /tmp/test_menu_nav
+cc -std=gnu11 -O2 -pthread -Ilib -Iswitch2 switch2/test_pipe_stream.c lib/vanilla.c lib/util.c lib/gamepad/*.c switch2/motion_sensor.c -lm -o /tmp/test_pipe_stream && /tmp/test_pipe_stream
+```
+The last test uses actual localhost UDP and synthetic GamePad envelopes, not real RF or a decodable picture. It verifies exact Annex B assembly, including sequence wrap/out-of-order fragments, truncated datagram rejection, reconnect/neutral input, maximum-size valid output, oversized assembly recovery, gyro and PCM. Native ARM64 compilation succeeded with the pinned SDK; the main changes after the release remain development code, not a new tested physical-console release. The released v0.20.1 artifacts are unchanged.
