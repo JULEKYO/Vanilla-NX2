@@ -4,6 +4,10 @@
 
 [**Download the latest release**](https://github.com/JULEKYO/Vanilla-NX2/releases/latest)
 
+## In development: direct Wii U GamePad pairing (v0.21)
+
+We are actively working toward native Switch 2 → Wii U GamePad pairing: press SYNC on the Wii U, enter the four symbols on Switch 2, and use it as a GamePad **without a PC, external adapter, or LAN plugin**. The first pairing-state and transport tests are implemented on the [v0.21 direct-pairing branch](https://github.com/JULEKYO/Vanilla-NX2/tree/v0.21-direct-pairing). The actual radio authentication remains in development and must be verified on hardware before it can be released.
+
 ## Get started
 
 ### Cemu on Windows
