@@ -146,3 +146,5 @@ unverified credential, wrong route/unverified association, timeouts,
 cancel and transient-buffer clearing. LeakSanitizer disabled because
 cloud executor ptrace is unsupported; model has no dynamic allocation.
 No physical device or network was used.
+
+For the isolated real pinned DRC-hostap WPS message-level verification, see [OFFLINE-WPS.md](OFFLINE-WPS.md). This is host-only and does not establish a native Wii U connection.
