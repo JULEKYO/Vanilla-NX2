@@ -10,3 +10,9 @@ This directory contains the final v20-test bridge (entry point `bridge_v19_fresh
 5. Keep the ports private (WSU UDP 4404/4406; local DSU 26760). Do not forward them to the Internet. This mode requires a Cemu PC.
 
 Tests: `python -B test_fresh_video_v19.py` and `python -B test_bridge_v19_loopback.py` use generated data and loopback; `test_cemu_capture_v19.py` is intended only for the isolated Cemu tester window. See README-v20-tests.txt for recorded host results. Actual physical test scope is in ../STATUS.md.
+
+Development improvements after v0.20.1:
+- Revalidate black letterbox bars on each non-native-size frame. A dark scene can no longer pin a crop that removes later edge content. To always preserve the full captured source area (including its original bars), run `START-CEMU.cmd --keep-bars` (or set `VANILLA_KEEP_BARS=1`).
+- Reset queued compressed frames, PCM indices and motion/input on disconnect or replacement, including an immediate reconnect; never carry previous-session state into the new connection.
+- Idle bridge waits on sockets rather than building DSU packets with no subscribers; active 60 FPS pacing is unchanged.
+- Run `python -B test_session_and_crop.py` for regression tests using localhost and generated images. Both crop and immediate reconnect tests fail against the previous bridge. The full loopback test passed two three-second sessions with 179/181 decoded frames and 563 PCM packets each. In a separate two-second synthetic idle check, pump iterations dropped from 932 to 132 and unused DSU packets from 467 to zero. This is a Linux host observation, not a physical Switch 2 or Windows capture benchmark. Native-resolution images still take the unchanged no-copy path; revalidating black bars on a synthetic 1000x480 source added about 0.27 ms per frame on that host. No new release or hardware claim.

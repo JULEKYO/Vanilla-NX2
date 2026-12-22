@@ -11,23 +11,21 @@ W,H=SIZE
 FPS=60
 JPEG_FPS=30
 LIMIT=1200*768
-_crop_cache={}
 def scale_frame(im):
     if im.mode!='RGB':im=im.convert('RGB')
     w,h=im.size
     if im.size==SIZE:return im
-    # Cemu geometry is fixed until window resize. Check actual black bars once,
-    # cache the validated crop, and preserve the entire content otherwise.
-    rect=_crop_cache.get((w,h))
-    if rect is None:
-        rect=(0,0,w,h);target=W/H
+    # Do not reuse a crop inferred from an earlier dark frame: content can
+    # reach the edges later without the window changing size. Only discard
+    # currently black bars; preserve the full image when they are not black.
+    rect=(0,0,w,h);target=W/H
+    if os.environ.get('VANILLA_KEEP_BARS')!='1':
         if w/h>target+0.006:
             n=max(0,int((w-h*target)/2)-1)
             if n>0 and max(v[1] for v in im.crop((0,0,n,h)).getextrema())<=12 and max(v[1] for v in im.crop((w-n,0,w,h)).getextrema())<=12:rect=(n,0,w-n,h)
         elif w/h<target-0.006:
             n=max(0,int((h-w/target)/2)-1)
             if n>0 and max(v[1] for v in im.crop((0,0,w,n)).getextrema())<=12 and max(v[1] for v in im.crop((0,h-n,w,h)).getextrema())<=12:rect=(0,n,w,h-n)
-        _crop_cache[(w,h)]=rect
     if rect!=(0,0,w,h):im=im.crop(rect)
     method=Image.Resampling.NEAREST if os.environ.get('VANILLA_SMOOTH')!='1' else Image.Resampling.BILINEAR
     return ImageOps.pad(im,SIZE,method,color=(0,0,0))
@@ -208,11 +206,24 @@ class Bridge(base.Bridge):
             if self.timer:self.timer.timeEndPeriod(1);self.timer=None
             raise
         self.worker=VideoWorker(capture);self.codec=0;self.t_stats=time.monotonic();self.rx_count=0;self.touch_count=0;self.touch_changes=0;self.last_touch=None;self.dsu_sent=0;self.last_fps_seq=0;self.video_bytes=0;self.motion=Motion();self.video_pending=None;self.peak_au=0;self.sent_slices=0;self.audio=ProcessAudio();self.audio_enabled=os.environ.get("VANILLA_AUDIO","1")=="1";self.audio_sent=0;self.caps=0
+    def clear_session(self,port):
+        if port==base.WSU_INPUT:
+            self.state=base.State();self.input_time=0;self.motion.reset();self.last_touch=None;self.next_dsu=0
+        elif port==base.WSU_VIDEO:
+            self.video_pending=None;self.audio.reset_stream();self.worker.configure(None);self.caps=0
     def recv_wsu(self,port,b,a,t):
         old=self.peers.get(port)
+        if old is not None and t-old[1]>5:
+            self.peers.pop(port,None);self.clear_session(port);old=None
         if port==base.WSU_VIDEO and self.caps&4 and old and old[0]==a and len(b)==12 and b[:6]==b'WSU1\x01\x09':
             self.peers[port]=(a,t);self.send(port,10,b[8:]+struct.pack('>I',int(time.monotonic()*1000)&0xffffffff));return
         super().recv_wsu(port,b,a,t)
+        new=self.peers.get(port)
+        # Release session state immediately, including when BYE and the next
+        # HELLO are received in the same pump. Do not retain motion or old
+        # access units across peers or an expired session.
+        changed=(new is None and old is not None) or (new is not None and (old is None or old[0]!=new[0]))
+        if changed:self.clear_session(port)
         if port==base.WSU_INPUT and a[0]==self.allowed and self.peers.get(port,(None,))[0]==a and len(b)==30 and b[:6]==b'WSU1\x01\x0d':
             if self.motion.parse(b[8:],t):self.next_dsu=0
         if port==base.WSU_INPUT and a[0]==self.allowed and len(b)==39 and b[:6]==b'WSU1\x01\x07' and self.peers.get(port,(None,))[0]==a:
@@ -227,13 +238,16 @@ class Bridge(base.Bridge):
                 else:self.last_touch=None
         if port==base.WSU_VIDEO and a[0]==self.allowed and len(b)==26 and b[:6]==b'WSU1\x01\x01' and b[8]==1 and self.peers.get(port,(None,))[0]==a:
             codec=2 if b[9]&1 else 0;self.caps=b[9]
-            if not old or old[0]!=a:self.audio.reset_stream()
-            self.worker.configure(codec,force=(not old or old[0]!=a))
-            if codec!=self.codec or not old:self.video_pending=None;print('Negotiated', 'H264' if codec==2 else 'JPEG fallback',flush=True)
+            self.worker.configure(codec,force=changed)
+            if codec!=self.codec or changed:self.video_pending=None;print('Negotiated', 'H264' if codec==2 else 'JPEG fallback',flush=True)
             self.codec=codec
     def pump(self,timeout=.002):
+        # With no peer or DSU consumer, sleep on sockets longer. Incoming
+        # datagrams still wake select immediately; active pacing is unchanged.
+        if timeout==.002 and not self.peers and not self.subs:timeout=.015
+        readable=select.select(list(self.sockets.values()),[],[],timeout)[0]
         t=time.monotonic()
-        for s in select.select(list(self.sockets.values()),[],[],timeout)[0]:
+        for s in readable:
             port=s.getsockname()[1]
             for _ in range(128):
                 try:b,a=s.recvfrom(65536)
@@ -242,14 +256,19 @@ class Bridge(base.Bridge):
                 else:self.recv_wsu(port,b,a,t)
         t=time.monotonic()
         for port,(a,last) in list(self.peers.items()):
-            if t-last>5:self.peers.pop(port,None)
-        if t-self.input_time>.3:self.state=base.State();self.motion.reset()
+            if t-last>5:self.peers.pop(port,None);self.clear_session(port)
+        if self.input_time and t-self.input_time>.3:self.state=base.State();self.motion.reset();self.input_time=0;self.last_touch=None
+        # Keep motion neutral on timeout as before, including motion sent
+        # without the accompanying input heartbeat.
+        if not self.input_time and self.motion.stamp:self.motion.reset()
         if t>=self.next_dsu:
-            self.next_dsu=t+.004; self.dsu_seq=(self.dsu_seq+1)&0xffffffff
-            data=self.motion.packet(self.state,self.dsu_seq,t)
+            self.next_dsu=t+.004
             for a,last in list(self.subs.items()):
                 if t-last>5:self.subs.pop(a,None)
-                else:
+            if self.subs:
+                self.dsu_seq=(self.dsu_seq+1)&0xffffffff
+                data=self.motion.packet(self.state,self.dsu_seq,t)
+                for a in list(self.subs):
                     try:self.sockets[base.DSU].sendto(data,a);self.dsu_sent+=1
                     except OSError:pass
         if t-self.t_stats>=2.0:
@@ -296,7 +315,10 @@ def main():
     import argparse
     p=argparse.ArgumentParser(description='Low latency Vanilla Cemu GamePad bridge')
     p.add_argument('--host');p.add_argument('--switch');p.add_argument('--seconds',type=int,default=0)
-    a=p.parse_args();host=base.lan_ip(a.host or input('PC LAN IP: ').strip());allowed=base.lan_ip(a.switch or input('Trusted Switch IP: ').strip())
+    p.add_argument('--keep-bars',action='store_true',help='Preserve the full GamePad capture including black bars')
+    a=p.parse_args()
+    if a.keep_bars:os.environ['VANILLA_KEEP_BARS']='1'
+    host=base.lan_ip(a.host or input('PC LAN IP: ').strip());allowed=base.lan_ip(a.switch or input('Trusted Switch IP: ').strip())
     b=Bridge(host,allowed,WinCapture());end=time.monotonic()+a.seconds if a.seconds>0 else None
     print('Ready: Cemu DSU 127.0.0.1:26760; Switch Cemu mode ->',host,flush=True)
     try:
