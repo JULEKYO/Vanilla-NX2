@@ -288,14 +288,18 @@ static unsigned items(const UiState*u,UiItem *out){
     }else if(u->page==UI_SETUP){
         if(u->backend==UI_BACKEND_NATIVE||u->backend==UI_BACKEND_PIPE){
             ITEM(76,156,244,76,UI_ACTION_PREV_REGION,0);ITEM(960,156,244,76,UI_ACTION_NEXT_REGION,0);
-            if(u->backend==UI_BACKEND_PIPE){ITEM(76,258,550,86,UI_ACTION_ADDRESS,1);ITEM(654,258,550,86,UI_ACTION_PAIR,1);ITEM(76,370,550,86,UI_ACTION_FILTER,2);ITEM(654,370,550,86,UI_ACTION_STATUS,2);}
+            if(u->backend==UI_BACKEND_PIPE){ITEM(76,258,550,86,UI_ACTION_ADDRESS,1);ITEM(654,258,550,86,UI_ACTION_PAIR,1);ITEM(76,370,550,86,UI_ACTION_QOL,2);ITEM(654,370,550,86,UI_ACTION_STATUS,2);}
             else{ITEM(76,258,550,86,UI_ACTION_STATUS,1);ITEM(654,258,550,86,UI_ACTION_DIAGNOSTICS,1);}
         }else{
             ITEM(76,156,1128,86,UI_ACTION_ADDRESS,0);
-            ITEM(76,268,550,86,UI_ACTION_FILTER,1);ITEM(654,268,550,86,UI_ACTION_STATS,1);
+            ITEM(76,268,550,86,UI_ACTION_QOL,1);ITEM(654,268,550,86,UI_ACTION_STATS,1);
             ITEM(76,380,1128,86,UI_ACTION_STATUS,2);
         }
         ITEM(470,517,340,66,UI_ACTION_CANCEL,3);
+    }else if(u->page==UI_QOL){
+        ITEM(76,156,550,86,UI_ACTION_FILTER,0);ITEM(654,156,550,86,UI_ACTION_FRAME_LIMIT,0);
+        ITEM(76,268,550,86,UI_ACTION_VOLUME,1);ITEM(654,268,550,86,UI_ACTION_MENU_MUSIC,1);
+        ITEM(76,410,550,86,UI_ACTION_QOL_RESET,2);ITEM(654,410,550,86,UI_ACTION_CANCEL,2);
     }
 #undef ITEM
     return n;
@@ -334,7 +338,7 @@ static void footer(Surface*s,const UiState*u){
     }else{
         glass(s,42,628,48,48,10,false);disk(s,66,652,17,0xe87523);centered(s,66,659,"B",24,true,WHITE);
         text(s,99,660,"Back / Cancel",23,true,0x526e68);
-        if(u->page==UI_SETUP)centered(s,740,659,"Left stick / D-pad: move    A: select    Touch: tap",22,false,0x526e68);
+        if(u->page==UI_SETUP||u->page==UI_QOL)centered(s,740,659,"Left stick / D-pad: move    A: select    Touch: tap",22,false,0x526e68);
         else if(u->page==UI_PAIR_SYMBOLS)centered(s,718,659,"Left stick / D-pad: move    A: choose",22,false,0x526e68);
         else text(s,916,660,"Vanilla for Switch 2",20,false,0x70827a);
     }
@@ -366,7 +370,12 @@ static const char *action_label(const UiState*u,UiAction a,char *buf,size_t cap)
     case UI_ACTION_NEXT_REGION:return "Next  >";
     case UI_ACTION_ADDRESS:
       snprintf(buf,cap,"%s: %s",u->backend==UI_BACKEND_CEMU?"Cemu PC IP":u->backend==UI_BACKEND_LAN?"Wii U IP":"Pipe server",u->address_set&&u->address?u->address:"Not set");return buf;
-    case UI_ACTION_FILTER:return u->sharp_filter?"Display filter: Sharp":"Display filter: Smooth";
+    case UI_ACTION_QOL:return "Video & Audio";
+    case UI_ACTION_FILTER:snprintf(buf,cap,"Filter: %s",qol_filter_name(u->qol.filter));return buf;
+    case UI_ACTION_FRAME_LIMIT:snprintf(buf,cap,"Display FPS: %s",qol_fps_name(u->qol.fps));return buf;
+    case UI_ACTION_VOLUME:snprintf(buf,cap,"Game volume: %u%%",u->qol.volume);return buf;
+    case UI_ACTION_MENU_MUSIC:return u->qol.menu_music?"Local menu music: ON":"Local menu music: OFF";
+    case UI_ACTION_QOL_RESET:return "Reset video/audio defaults";
     case UI_ACTION_STATS:return u->stats_enabled?"Stream diagnostics: ON":"Stream diagnostics: OFF";
     case UI_ACTION_STATUS:return u->backend==UI_BACKEND_NATIVE?"Radio status":"Network diagnostics";
     case UI_ACTION_DIAGNOSTICS:return "Scan for Wi-Fi candidates";
@@ -431,6 +440,20 @@ static void setup_screen(Surface*s,const UiState*u){
     if(u->backend==UI_BACKEND_NATIVE)wrapped(s,76,399,1128,"Native authentication is not yet available. Radio scan is experimental and cannot pair a Wii U.",24,AMBER,2);
     wrapped(s,76,493,1128,u->note?u->note:"",20,0x526e65,1);
 }
+static void qol_screen(Surface*s,const UiState*u){
+    glass(s,43,89,1194,514,21,false);
+    text(s,76,132,"Video & Audio",32,true,0x4c6762);
+    UiItem a[10];unsigned n=items(u,a);
+    for(unsigned i=0;i<n;i++){
+      char b[128];plain_control(s,a[i].r,action_label(u,a[i].action,b,sizeof b),u->focus==i);
+    }
+    centered(s,350,259,"Sharp / Smooth / Bilinear / Bicubic",19,false,0x64756e);
+    centered(s,929,259,"Auto / 30 / 60 FPS (display only)",19,false,0x64756e);
+    centered(s,350,378,"0% = mute. Does not change network audio.",18,false,0x64756e);
+    centered(s,929,378,"Requires your own optional music file.",18,false,0x64756e);
+    wrapped(s,76,537,1128,"Auto matches the previous behavior. Bicubic may cost more processing; input is never frame-limited.",20,0x526e65,2);
+    wrapped(s,76,579,1128,u->note?u->note:"Tap a setting or press A to cycle.",18,0x64756e,1);
+}
 static void shape_icon(Surface*s,int k,int x,int y,uint32_t c){
     switch(k){
     case 0: // Spade
@@ -488,6 +511,7 @@ void ui_render(void*pixels,uint32_t stride,const UiState*u){
     background(&s);header(&s,u);
     if(u->page==UI_HOME)home(&s,u);
     else if(u->page==UI_SETUP)setup_screen(&s,u);
+    else if(u->page==UI_QOL)qol_screen(&s,u);
     else if(u->page==UI_PAIR_SYMBOLS)pair_screen(&s,u);
     else wait_screen(&s,u);
     footer(&s,u);
@@ -506,7 +530,7 @@ void ui_stream_stats(void *pixels,uint32_t stride,const char *one,const char *tw
 static bool in(int x,int y,int xx,int yy,int w,int h){return x>=xx&&x<xx+w&&y>=yy&&y<yy+h;}
 UiAction ui_hit(const UiState*u,int x,int y){
     if(!u||x<0||x>=UI_WIDTH||y<0||y>=UI_HEIGHT)return UI_ACTION_NONE;
-    if(u->page==UI_HOME||u->page==UI_SETUP){
+    if(u->page==UI_HOME||u->page==UI_SETUP||u->page==UI_QOL){
         UiItem a[10];unsigned n=items(u,a);
         for(unsigned i=0;i<n;i++){UiRect r=a[i].r;if(in(x,y,r.x,r.y,r.w,r.h))return a[i].action;}
         if(u->page!=UI_HOME&&y>=622&&x<300)return UI_ACTION_CANCEL;

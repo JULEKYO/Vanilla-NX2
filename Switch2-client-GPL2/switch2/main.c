@@ -21,6 +21,7 @@
 #include "system_buttons.h"
 #include "menu_nav.h"
 #include "settings.h"
+#include "qol_settings.h"
 #include "perf_hist.h"
 #include "latest_frame.h"
 #include "rgba_copy.h"
@@ -54,13 +55,25 @@ static unsigned resample_rate;
 static vanilla_connection_t pairing;
 static bool paired;
 static SettingsJournal settings_journal={.slot=-1};
-static bool settings_write_failed,sharp_filter=true,stats_enabled;
+static bool settings_write_failed,qol_write_failed,sharp_filter=true,stats_enabled;
+#define QOL_SAVE "sdmc:/switch/vanilla-nx2-qol.cfg"
+static QolSettings qol={.filter=QOL_SHARP,.fps=QOL_AUTO,.volume=100,.menu_music=true};
+static QolJournal qol_journal={.slot=-1};
+static QolPacer pacer;
+static int filter_flags(void){
+ switch(qol.filter){
+ case QOL_SMOOTH:return SWS_FAST_BILINEAR;
+ case QOL_BILINEAR:return SWS_BILINEAR;
+ case QOL_BICUBIC:return SWS_BICUBIC;
+ default:return SWS_POINT;
+ }
+}
 static uint32_t server, wiiu_server, cemu_server;
 static char ip[16], wiiu_ip[16], cemu_ip[16], local_ip[16], note[192]="Choose a connection type, then select Connect.";
 static int region=VANILLA_REGION_EUROPE;
 static UiBackend backend=UI_BACKEND_LAN,connect_backend=UI_BACKEND_LAN;
 static unsigned focus=1, pair_focus=1, code, count;
-enum AppMode { MODE_HOME, MODE_SETUP, MODE_SYMBOLS, MODE_PIPE_PAIR, MODE_PIPE_STREAM, MODE_LAN_STREAM };
+enum AppMode { MODE_HOME, MODE_SETUP, MODE_QOL, MODE_SYMBOLS, MODE_PIPE_PAIR, MODE_PIPE_STREAM, MODE_LAN_STREAM };
 static enum AppMode mode=MODE_HOME;
 static unsigned lan_width, lan_height, lan_codec=0xff, lan_rate;
 static Thread input_thread;
@@ -125,6 +138,14 @@ static void save(void){
      .region=(uint8_t)region,.backend=(uint8_t)connect_backend,.paired=paired,.sharp_filter=sharp_filter,.pairing=pairing};
  settings_write_failed=!settings_save(SAVE,&data,&settings_journal);
 }
+static void save_qol(void){
+ struct stat st;if(stat("sdmc:/",&st)!=0)(void)fsdevMountSdmc();
+ (void)mkdir("sdmc:/switch",0777);
+ qol_write_failed=!qol_save(QOL_SAVE,&qol,&qol_journal);
+ /* v0.20 rollback keeps addresses/credentials and closest legacy filter. */
+ bool legacy=qol.filter==QOL_SHARP;
+ if(sharp_filter!=legacy){sharp_filter=legacy;save();}
+}
 static void load(void){
  struct stat st;
  if(stat("sdmc:/",&st)!=0)(void)fsdevMountSdmc();
@@ -138,6 +159,8 @@ static void load(void){
    if(net_ready)snprintf(note,sizeof note,"Saved settings loaded. Select Connect.");
    if(loaded==SETTINGS_LEGACY)save();
  }else if(loaded==SETTINGS_DAMAGED&&net_ready)snprintf(note,sizeof note,"Saved settings could not be read. Using defaults.");
+ QolLoad q=qol_load(QOL_SAVE,sharp_filter,&qol,&qol_journal);
+ if(q==QOL_LOAD_DAMAGED)snprintf(note,sizeof note,"Video/audio settings damaged. Using safe defaults.");
 }
 static bool ask(char *out, size_t n, const char *title, const char *initial, unsigned max){
  SwkbdConfig k;
@@ -176,13 +199,13 @@ static void diagnostics_scan(void){
 static UiState make_ui(void){
  static const char *rg[]={"Japan","America","Europe","China","South Korea","Taiwan","Australia"};
  UiState s={0};
- s.page=mode==MODE_HOME?UI_HOME:mode==MODE_SETUP?UI_SETUP:mode==MODE_SYMBOLS?UI_PAIR_SYMBOLS:mode==MODE_PIPE_PAIR?UI_PAIR_WAIT:UI_CONNECT_WAIT;
+ s.page=mode==MODE_HOME?UI_HOME:mode==MODE_SETUP?UI_SETUP:mode==MODE_QOL?UI_QOL:mode==MODE_SYMBOLS?UI_PAIR_SYMBOLS:mode==MODE_PIPE_PAIR?UI_PAIR_WAIT:UI_CONNECT_WAIT;
  s.backend=backend;s.address=backend==UI_BACKEND_CEMU?cemu_ip:backend==UI_BACKEND_LAN?wiiu_ip:ip;s.local_ip=local_ip;
  s.address_set=backend==UI_BACKEND_CEMU?cemu_server!=0:backend==UI_BACKEND_LAN?wiiu_server!=0:server!=0;
  s.paired=backend==UI_BACKEND_PIPE&&paired;
  s.region=rg[region];s.note=note;
- if(settings_write_failed){static char save_status[256];snprintf(save_status,sizeof save_status,"%s SD save failed; session only.",note);s.note=save_status;}
- s.code=code;s.count=count;s.focus=mode==MODE_SYMBOLS?pair_focus:focus;s.sharp_filter=sharp_filter;s.stats_enabled=stats_enabled;s.network_ready=network_connected;
+ if(settings_write_failed||qol_write_failed){static char save_status[256];snprintf(save_status,sizeof save_status,"%s SD save failed; session only.",note);s.note=save_status;}
+ s.code=code;s.count=count;s.focus=mode==MODE_SYMBOLS?pair_focus:focus;s.sharp_filter=sharp_filter;s.qol=qol;s.stats_enabled=stats_enabled;s.network_ready=network_connected;
  s.backend_ready[UI_BACKEND_NATIVE]=false;s.backend_ready[UI_BACKEND_LAN]=net_ready;s.backend_ready[UI_BACKEND_PIPE]=net_ready;s.backend_ready[UI_BACKEND_CEMU]=net_ready;
  s.availability[UI_BACKEND_NATIVE]="Experimental: native Wii U authentication unavailable; diagnostics only.";
  s.availability[UI_BACKEND_LAN]="Requires the compatible Wii U homebrew input and video plugins.";
@@ -315,6 +338,8 @@ static bool perf_snapshot(uint64_t now){
 }
 static void present_internal(const uint8_t *const *src,const int *ss,int width,int height,int format,AVFrame *retain,bool repaint){
  if(width<1||width>1920||height<1||height>1080||!display)return;
+ uint64_t paced_at=(!repaint&&qol.fps)?time_us():0;
+ if(!repaint&&qol.fps&&!qol_frame_due(&pacer,qol.fps,paced_at))return;
  bool measuring=measure_stream(),sample=measuring&&!repaint;
  /* Snapshot/log outside the acquired framebuffer. The opt-in SD flush must
   * not hold a display buffer or masquerade as renderer work. */
@@ -322,7 +347,7 @@ static void present_internal(const uint8_t *const *src,const int *ss,int width,i
  uint64_t started=sample?time_us():0;
  bool preconverted=(format==AV_PIX_FMT_RGBA&&width==W&&height==H&&ss[0]>=W*4);
  if(!preconverted){
-   scale=sws_getCachedContext(scale,width,height,format,W,H,AV_PIX_FMT_RGBA,sharp_filter?SWS_POINT:SWS_FAST_BILINEAR,NULL,NULL,NULL);
+   scale=sws_getCachedContext(scale,width,height,format,W,H,AV_PIX_FMT_RGBA,filter_flags(),NULL,NULL,NULL);
    if(!scale)return;
  }
  uint64_t setup_done=sample?time_us():0;
@@ -342,7 +367,7 @@ static void present_internal(const uint8_t *const *src,const int *ss,int width,i
    uint64_t scale_done=sample?time_us():0;
    if(measuring)ui_stream_stats(ptr,stride,perf.one,perf.two,perf.three);
    uint64_t hud_done=sample?time_us():0;
-   framebufferEnd(&fb);if(!repaint)video=true;
+   framebufferEnd(&fb);if(!repaint){video=true;if(qol.fps)qol_frame_commit(&pacer,qol.fps,paced_at);}
    if(sample){
      uint64_t ended=time_us(),elapsed=ended-started;
      perf_hist_add(&perf.setup_hist,setup_done-started+scale_started-begin_done);
@@ -430,6 +455,7 @@ static void audio_reap(void){
 }
 static bool audio_submit(int i,size_t n){
  if(!sound||i<0||i>=AC||used[i]||!ab[i].buffer||!n||n>AB||n%4)return false;
+ if((mode==MODE_LAN_STREAM||mode==MODE_PIPE_STREAM)&&qol.volume<100)qol_apply_volume(ab[i].buffer,n/sizeof(int16_t),qol.volume);
  ab[i].data_size=n;ab[i].data_offset=0;
  used[i]=R_SUCCEEDED(audoutAppendAudioOutBuffer(&ab[i]));return used[i];
 }
@@ -494,7 +520,7 @@ static void menu_stop(void){
  menu_sound_active=menu_sound_tried=false;
 }
 static void menu_update(void){
- if(mode!=MODE_HOME&&mode!=MODE_SETUP&&mode!=MODE_SYMBOLS){menu_stop();return;}
+ if(!qol.menu_music||(mode!=MODE_HOME&&mode!=MODE_SETUP&&mode!=MODE_QOL&&mode!=MODE_SYMBOLS)){menu_stop();return;}
  if(!menu_sound_tried){
    menu_sound_tried=true;
    if(menu_music_open()){sound_open();menu_sound_active=sound;}
@@ -703,7 +729,7 @@ static void rx_scale_loop(void *unused){
    dst->width=W;dst->height=H;dst->format=AV_PIX_FMT_RGBA;
    dst->data[0]=dst->buf[0]->data;dst->linesize[0]=W*4;
    ctx=sws_getCachedContext(ctx,src->width,src->height,src->format,W,H,AV_PIX_FMT_RGBA,
-      sharp_filter?SWS_POINT:SWS_FAST_BILINEAR,NULL,NULL,NULL);
+      filter_flags(),NULL,NULL,NULL);
    if(!ctx||sws_scale(ctx,(const uint8_t*const*)src->data,src->linesize,0,src->height,dst->data,dst->linesize)!=H)goto fail;
    av_frame_unref(src);
    mutexLock(&rx_mutex);
@@ -770,7 +796,8 @@ static enum RxResult rx_collect(bool *got){
  LanStats counters;bool valid=false;uint32_t stamp=0;
  if(rx_scale_open&&atomic_load(&rx_scale_failed))rx_scale_stop();
  mutexLock(&rx_mutex);
- *got=latest_take(rx_scale_open?&rx_scaled:&rx_mailbox,rx_present,&valid,&stamp);counters=rx_cached;
+ *got=(!qol.fps||qol_frame_due(&pacer,qol.fps,time_us()))&&latest_take(rx_scale_open?&rx_scaled:&rx_mailbox,rx_present,&valid,&stamp);
+ counters=rx_cached;
  if(stats_enabled){
    perf.decoded+=rx_decoded;rx_decoded=0;
    perf_hist_merge(&perf.decode_hist,&rx_hist);
@@ -786,7 +813,7 @@ static enum RxResult rx_collect(bool *got){
 }
 
 static void disconnect(void){
- rx_stop();rx_attempted=false;
+ rx_stop();rx_attempted=false;pacer=(QolPacer){0};
  input_stop();perf_close();system_buttons_stop();system_buttons_attempted=false;
  if(mode==MODE_LAN_STREAM)lan_stop();
  else if(mode>=MODE_PIPE_PAIR)vanilla_stop();
@@ -821,6 +848,7 @@ static void home_action(UiAction a,bool *quit){
    if(!net_ready||!server){snprintf(note,sizeof note,"Set the Linux bridge address first.");break;}
    mode=MODE_SYMBOLS;count=code=0;pair_focus=1;break;
  case UI_ACTION_CONNECT:
+   pacer=(QolPacer){0};
    if(backend==UI_BACKEND_NATIVE){diagnostics();break;}
    if(!net_ready){snprintf(note,sizeof note,"Socket service unavailable.");break;}
    if(backend==UI_BACKEND_LAN||backend==UI_BACKEND_CEMU){
@@ -837,9 +865,14 @@ static void home_action(UiAction a,bool *quit){
    }break;
  case UI_ACTION_DIAGNOSTICS:if(backend==UI_BACKEND_NATIVE)diagnostics_scan();else diagnostics();break;
  case UI_ACTION_STATUS:diagnostics();break;
- case UI_ACTION_FILTER:sharp_filter=!sharp_filter;save();snprintf(note,sizeof note,"Display filter: %s.",sharp_filter?"Sharp (nearest-neighbor)":"Smooth (bilinear)");break;
+ case UI_ACTION_QOL:mode=MODE_QOL;focus=0;snprintf(note,sizeof note,"Tap a setting or press A to cycle.");break;
+ case UI_ACTION_FILTER:qol_change(&qol,QOL_CHANGE_FILTER);save_qol();snprintf(note,sizeof note,"Filter: %s.",qol_filter_name(qol.filter));break;
+ case UI_ACTION_FRAME_LIMIT:qol_change(&qol,QOL_CHANGE_FPS);save_qol();snprintf(note,sizeof note,"Display FPS: %s. Input stays responsive.",qol_fps_name(qol.fps));break;
+ case UI_ACTION_VOLUME:qol_change(&qol,QOL_CHANGE_VOLUME);save_qol();snprintf(note,sizeof note,"Game volume: %u%%.",qol.volume);break;
+ case UI_ACTION_MENU_MUSIC:qol_change(&qol,QOL_CHANGE_MENU_MUSIC);save_qol();snprintf(note,sizeof note,"Local menu music: %s.",qol.menu_music?"ON":"OFF");break;
+ case UI_ACTION_QOL_RESET:qol_change(&qol,QOL_CHANGE_RESET);save_qol();snprintf(note,sizeof note,"Video/audio defaults restored. Connection settings kept.");break;
  case UI_ACTION_SETUP:mode=MODE_SETUP;focus=0;snprintf(note,sizeof note,"Configure this connection.");break;
- case UI_ACTION_CANCEL:mode=MODE_HOME;focus=4;break;
+ case UI_ACTION_CANCEL:if(mode==MODE_QOL){mode=MODE_SETUP;focus=backend==UI_BACKEND_PIPE?4:1;}else{mode=MODE_HOME;focus=4;}break;
  case UI_ACTION_STATS:stats_enabled=!stats_enabled;snprintf(note,sizeof note,"Stream statistics %s. %s",stats_enabled?"ON":"OFF",stats_enabled?"Local log capped at 64 KiB. No IPs/keys.":"No new logs.");break;
  case UI_ACTION_EXIT:*quit=true;break;
  default:break;
@@ -871,7 +904,7 @@ int main(void){
    if(!video&&touching&&!touch_down){UiState s=make_ui();hit=ui_hit(&s,touch.touches[0].x,touch.touches[0].y);}
    touch_down=touching;
    MenuMove move={0};
-   const bool in_menu=mode==MODE_HOME||mode==MODE_SETUP||mode==MODE_SYMBOLS;
+   const bool in_menu=mode==MODE_HOME||mode==MODE_SETUP||mode==MODE_QOL||mode==MODE_SYMBOLS;
    if(in_menu&&appletGetFocusState()==AppletFocusState_InFocus){
      HidAnalogStickState stick=padGetStickPos(&pad,0);
      uint32_t menu_ms=(uint32_t)(armTicksToNs(armGetSystemTick())/1000000u);
@@ -883,7 +916,7 @@ int main(void){
        .dy=!!(down&HidNpadButton_Down)-!!(down&HidNpadButton_Up)};
      if(dpad.dx||dpad.dy)move=dpad;
    }else menu_nav_reset(&menu_nav);
-   if(mode==MODE_HOME||mode==MODE_SETUP){
+   if(mode==MODE_HOME||mode==MODE_SETUP||mode==MODE_QOL){
      UiState state=make_ui();
      if(move.dx||move.dy){focus=ui_move_focus(&state,focus,move.dx,move.dy);dirty=true;}
      UiAction a=hit;
@@ -891,6 +924,8 @@ int main(void){
        if(down&HidNpadButton_Plus)a=UI_ACTION_EXIT;
        else if(down&(HidNpadButton_X|HidNpadButton_Y))a=UI_ACTION_SETUP;
        else if((down&HidNpadButton_ZL)&&(backend==UI_BACKEND_LAN||backend==UI_BACKEND_CEMU))a=UI_ACTION_STATS;
+     }else if(mode==MODE_QOL){
+       if(down&HidNpadButton_B)a=UI_ACTION_CANCEL;
      }else{
        if(down&HidNpadButton_B)a=UI_ACTION_CANCEL;
        else if((down&HidNpadButton_Y)&&backend==UI_BACKEND_PIPE)a=UI_ACTION_PAIR;
@@ -926,7 +961,7 @@ int main(void){
          if(result==RX_END){
            rx_stop();disconnect();if(rx_status[0])snprintf(note,sizeof note,"%s",rx_status);
          }else if(result==RX_CONFIG){
-           rx_stop();rx_attempted=false;
+           rx_stop();rx_attempted=false;pacer=(QolPacer){0};
            lan_config(rx_next.w,rx_next.h,rx_next.fps,rx_next.codec,rx_next.rate);
            lan_h264_require_idr();if(lan_decode_failed)disconnect();
          }else if(got){
