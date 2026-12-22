@@ -1,37 +1,47 @@
 # Vanilla-NX2
-Wii u gamepad's emulator (vanilla) ported to the switch 2
 
-Source-only project export (native client v0.20, final Windows Cemu bridge tests, Wii U LAN AudioFix). No Nintendo firmware, commercial art/audio, game assets, SDK binaries, Windows runtime, or saved personal settings are included. The menu is silent by default.
+**Use your Nintendo Switch 2 as a Wii U GamePad.** Vanilla-NX2 is an unofficial port of [Vanilla](https://github.com/vanilla-wiiu/vanilla) with Cemu and experimental Wii U LAN support.
 
-## Modes and verified scope
+[**Download the latest release**](https://github.com/JULEKYO/Vanilla-NX2/releases/latest)
 
-- **Cemu (Windows PC)**: Cemu displays the TV; Switch 2 displays its separate GamePad window and sends controller/touch/motion over the trusted LAN. Earlier real Switch 2 hardware testing confirmed live H.264 video, normal buttons, touch, gyro and Cemu process audio. A later private exact v0.20 Cemu hardware session was accepted by the user, who reported around 61 FPS, usually below 45 ms estimated capture age with an occasional 49 ms maximum. This is a user-reported session with no guaranteed FPS/latency; estimated age is not exact glass-to-glass latency. Cemu's VPAD implementation currently does not expose a HOME-button mapping; this is a Cemu-specific limitation despite WSU receiving HOME.
-- **Public source v0.20**: retains the approved original Home design and contextual Setup, settings journal, Sharp/Smooth filter, adaptive receive polling, H.264 recovery/reorder and optional third-core preconversion, bounded PCM audio jitter buffering/fast re-prime, optional clock metric, independent controller sampling and motion. The public silent build is not identical to the private hardware-tested NRO only in local menu audio/build label; verified native compilation, not a new hardware test. See [STATUS.md](STATUS.md).
-- **Wii U LAN (Aroma)**: direct local IP network between Switch 2 and a Wii U running the two Wii-Sec-U-based Aroma plugins. Native PowerPC plugin builds and host protocol tests were performed; a real Wii U run remains unverified. This does not promise operation without an original GamePad or replace the native GamePad radio.
-- **Vanilla Pipe**: existing Linux Vanilla bridge mode. The upstream GamePad protocol is preserved; physical pairing is unverified.
-- **Direct / native GamePad Wi-Fi**: diagnostics/experimental candidate scan only. Native direct authentication and pairing are NOT solved.
+## Get started
 
-Use only your own trusted private LAN. Restrict exact peer IPs. Never forward UDP 4404, 4406 or DSU 26760 to the Internet. This project does not modify console firmware or NAND, and does not ship any exploits.
+### Cemu on Windows
 
-## Build from source
+1. Download [Vanilla-Switch2.nro](https://github.com/JULEKYO/Vanilla-NX2/releases/download/v0.20/Vanilla-Switch2.nro). Copy it to the `switch` folder on your SD card and open it from your existing homebrew menu.
+2. On your PC, download the Windows Cemu bridge from Releases. Extract it and double-click `START-CEMU.cmd`; follow its first-time setup. In Cemu, use the provided GamePad controller profile and enable **Options → Separate GamePad view**.
+3. Put your PC and Switch 2 on the same trusted Wi-Fi/LAN; choose **Cemu** on Switch 2, open **Setup**, enter your PC's local IP, then select **Connect**.
 
-See [Switch 2 build instructions](Switch2-client-GPL2/BUILD.md) and [Wii U build instructions](WiiU-server-GPL3/docs/building.md).
-Switch 2 uses the official devkitPro ARM64 toolchain/port libraries and ounce-devkit libounce; set DEVKITPRO and run `sh switch2/build.sh`.
-Use a working homebrew environment you obtained independently. Optional local menu audio is a stereo 48 kHz Ogg Opus file you have rights to; without it, the menu builds silent.
+Your PC shows the TV screen and the Switch 2 shows the GamePad. The complete install ZIP and its instructions are available on the Releases page.
 
-Cemu bridge needs a Windows PC, Cemu, Python 3.13 x64, Pillow, windows-capture and PyAV 19.1.0 (libx264 available). Install these independently in a Python environment, then launch:
-```powershell
-python -m pip install Pillow windows-capture av==19.1.0
-cd Cemu-bridge
-$env:VANILLA_AUDIO="0"
-python -B bridge_v19_fresh.py
-```
-For optional Cemu process audio, build the local WASAPI helper from [provided source](Cemu-bridge/audio-helper/README-PL.txt), place the resulting cemu-audio-loopback.exe beside the bridge and remove VANILLA_AUDIO or set it to 1. No helper binary is included. Only the exact Cemu process and its children are captured by the helper. In Cemu select a Wii U GamePad with the Vanilla profile, run one instance and open Separate GamePad view. Enter your own PC's actual IPv4 and exact trusted Switch IPv4 when prompted. The bridge uses DSU on loopback for local Cemu input.
+### Wii U (experimental)
 
-## Tests and limitations
+Download the two Aroma plugins, `wsu-input.wps` and `wsu-stream.wps`, and follow the instructions in the Wii U deploy ZIP. Switch 2 and Wii U use the same local network; no PC is needed while playing. **Physical Wii U testing is still pending. Native direct GamePad pairing is not supported.**
 
-Host tests and commands are in Switch2-client-GPL2/BUILD.md: original Pipe workflow, JPEG/PCM transport, real x264 access units with UDP fragment loss/out-of-order and IDR recovery, independent input sampling (122.3Hz host with deliberate 650ms stall), analog/D-pad focus and touch hit-testing, settings migration/recovery, motion wire, clock synchronization, audio jitter and bounded receiver fairness (256+44 datagrams), Direct diagnostics and system button event mocks. Wii U upstream's 178 protocol checks passed previously. These tests do not establish console compatibility for every mode. Review any console homebrew before running it.
+## Features
 
-## Licenses and release checklist
+- H.264 video at 854 × 480 with a target of 60 FPS in Cemu
+- Buttons, analog sticks, touchscreen and motion controls in Cemu mode
+- Cemu audio streaming and adjustable Sharp/Smooth video filters
+- Wii U-inspired interface with saved setup settings and optional diagnostics
+- Separate Cemu, Wii U LAN and experimental Vanilla Pipe modes
 
-See [LICENSE-NOTICES.md](LICENSE-NOTICES.md) and [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md). GPL programs and their corresponding source are retained in separate directories; no proprietary audio or binaries are included. Independent Cemu bridge/helper code is source-available without an additional explicit license grant; see its SOURCE-AVAILABILITY.md. The project maintainer may choose an explicit license for those components later. Do not upload console SD settings files or logs: the optional local upstream Pipe pairing tuple contains device-local credentials.
+## Performance and testing
+
+| Measurement | Result |
+| --- | --- |
+| Displayed FPS, private v0.20 on physical Switch 2 | Approximately **61 FPS** |
+| Estimated frame age, same physical session | Usually **under 45 ms**; occasional **49 ms** maximum observed |
+| Source capture, final Windows host test | **60 FPS** |
+| Final Windows local test receiver | **35 ms median**, 60 ms p95 estimated capture age |
+
+The physical results are user-reported for one tested setup, not guaranteed performance or measured button-to-photon latency. The public silent build compiled successfully but has not yet been separately tested on a physical Switch 2. Cemu currently has a limitation with the HOME button; gyro is not supported in Wii U LAN mode.
+
+## More information
+
+- [Installation downloads](https://github.com/JULEKYO/Vanilla-NX2/releases/latest)
+- [Detailed test status](STATUS.md)
+- [Development and build instructions](DEVELOPMENT.md)
+- [Licenses and attribution](LICENSE-NOTICES.md)
+
+This is an unofficial homebrew project. No Nintendo ROMs, firmware, SDKs or commercial soundtrack are included. Use your own trusted private network; do not expose the streaming ports to the Internet.
