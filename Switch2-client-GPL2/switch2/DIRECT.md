@@ -46,6 +46,34 @@ The old wlan:inf and wlan:lcl services disappeared with 15.0.0. Modern
 wlan:p is private and no public retail access was documented. No working
 Ounce raw-radio API was found.
 
+## v0.21: native pairing development status
+
+The v0.21 target is normal Wii U SYNC pairing on the Switch 2, using the
+four symbols shown by the Wii U, followed by reconnecting without a PC or
+additional radio hardware. This remains a development target, not a feature
+of the v0.20 release.
+
+On a physical Switch 2, separate read-only diagnostics successfully opened
+the network and WLAN service handles and retrieved WLAN firmware-version
+metadata. That establishes service access only. It does not show that the
+service accepts a custom authentication method, arbitrary radio frames, or
+the protected DRC data path. No native association with a Wii U was
+attempted or demonstrated.
+
+The radio backend, credential handling, actual connection and reconnection
+must be tested independently before enabling the Direct connection mode.
+Acceptance criteria:
+
+- Discover a Wii U actively offering GamePad pairing (not merely a matching
+  network name).
+- Enter the four SYNC symbols, complete the Wii U's authenticated pairing
+  flow, and establish the private GamePad link.
+- Receive video and audio, transmit controls including touch and motion,
+  and reconnect using saved pairing data without another device.
+- Repeat on physical hardware, including cancelling a failed connection,
+  restoring ordinary network operation, and retaining the existing
+  Cemu/Pipe/LAN modes.
+
 ## Status and experimental scan
 
 `direct_probe()` uses only public NIFM reads: Wi-Fi enabled, network type and
@@ -97,5 +125,6 @@ small-hardware bridge, not direct radio pairing between bare consoles.
 - Host deterministic tests cover absent service, disabled Wi-Fi, wired
   subnet boundaries, opaque-record scan matching, count limits, timeout/error
   messaging, and NUL termination of short output buffers.
-- No physical Wii U or Switch 2 was available, so neither the scan nor radio
-  association nor the USB accessory is certified to work on real hardware.
+- A physical Switch 2 was used for separate read-only service diagnostics.
+  The scan, native Wii U authentication, and USB accessory have not been
+  verified with real Wii U hardware.
