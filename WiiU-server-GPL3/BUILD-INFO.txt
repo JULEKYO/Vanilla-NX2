@@ -1,0 +1,20 @@
+Upstream: https://github.com/DoperDodge/Wii-Sec-U commit d56b288
+Build: ghcr.io/wiiu-env/devkitppc:20260225 and ghcr.io/wiiu-env/wiiupluginsystem:20260418
+Compiler: powerpc-eabi-gcc devkitPPC 15.2.0
+Both WPS compiled successfully. Native hardware not tested.
+Upstream PC protocol tests: test_protocol 92, frame_assembler 21, input_hub 19,
+frame_decoder 22, real-sockets end_to_end 24, all passed (178 checks).
+266b6f1036e3161ba439cf5b531ffbc26bf6003b8bf35873e2d0500ec9efed83  release/wiiu/environments/aroma/plugins/wsu-input.wps
+0f0d2f3c0f3e6e19184e4b44cdb487c70d6f81ef1ab3f4deef6b5c3bef4cf313  release/wiiu/environments/aroma/plugins/wsu-stream.wps
+
+AudioFix revalidation against Vanilla Switch2 v0.18:
+Native PowerPC/Cafe OS WPS rebuilt using pinned devkitPPC/WUT/WUPS SDK.
+Host tests: all 178 upstream checks pass; exact v0.18 C receiver reconnects twice
+with actual Wii-Sec-U RAW console-sim (video and digital/analog inputs, neutral
+and BYE); old symbolic JPEG/PCM wire fixture verifies reorder, touch and signed
+PCM endian compatibility. No physical Wii U/GX2/AX test.
+Audio regression: 144-frame AX blocks each 3ms, network polls each 2ms, 144000
+samples/stereo frames captured, all 143872 complete-packet frames delivered in
+order, 128 retained partial tail, stale ring discard and signed saturation pass.
+6148165215b7699324960b0ae07a68332aef3aaff66e968a22505d1b2f080821  wiiu/input-plugin/wsu-input.wps
+e7cfd1723f42f24517139264fb6ff82f84451abad64c8c9f4261922871172775  wiiu/stream-plugin/wsu-stream.wps

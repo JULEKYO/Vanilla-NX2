@@ -1,0 +1,632 @@
+diff --git a/wiiu/common/wsu_wiiu.h b/wiiu/common/wsu_wiiu.h
+index b5c4abb..cce366a 100644
+--- a/wiiu/common/wsu_wiiu.h
++++ b/wiiu/common/wsu_wiiu.h
+@@ -67,6 +67,16 @@ inline int openUdpSocket(uint16_t port) {
+     return sock;
+ }
+ 
++// Limit this PC-less mode to explicitly enabled, private LAN hosts.
++inline bool isPrivateLan(const sockaddr_in &from) {
++    uint32_t ip = ntohl(from.sin_addr.s_addr);
++    return (ip >> 24) == 10 || (ip & 0xFFF00000u) == 0xAC100000u ||
++           (ip & 0xFFFF0000u) == 0xC0A80000u || (ip & 0xFFFF0000u) == 0xA9FE0000u;
++}
++inline bool samePeer(const sockaddr_in &a, const sockaddr_in &b) {
++    return a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_port == b.sin_port;
++}
++
+ inline void sleepMs(uint32_t ms) {
+     OSSleepTicks(OSMillisecondsToTicks(ms));
+ }
+diff --git a/wiiu/input-plugin/src/main.cpp b/wiiu/input-plugin/src/main.cpp
+index c02f2ba..2823c76 100644
+--- a/wiiu/input-plugin/src/main.cpp
++++ b/wiiu/input-plugin/src/main.cpp
+@@ -18,7 +18,9 @@
+ #include <string_view>
+ 
+ #include <wups.h>
++#include <nn/ac.h>
+ #include <wups/config/WUPSConfigItemBoolean.h>
++#include <wups/config/WUPSConfigItemIPAddress.h>
+ #include <wups/config/WUPSConfigItemStub.h>
+ #include <wups/config_api.h>
+ #include <wups/storage.h>
+@@ -28,8 +30,8 @@
+ #include "wsu_wiiu.h"
+ 
+ WUPS_PLUGIN_NAME("wsu-input");
+-WUPS_PLUGIN_DESCRIPTION("Wii-Sec-U: network controller injection (P1-P4)");
+-WUPS_PLUGIN_VERSION("v0.2.0");
++WUPS_PLUGIN_DESCRIPTION("Vanilla LAN: network controller injection (P1-P4)");
++WUPS_PLUGIN_VERSION("v0.2.0-vanilla-lan");
+ WUPS_PLUGIN_AUTHOR("Wii-Sec-U contributors");
+ WUPS_PLUGIN_LICENSE("GPLv3");
+ 
+@@ -46,8 +48,9 @@ constexpr uint32_t kNetStackSize = 64 * 1024;
+ constexpr int32_t kNetPriority = 20; // slightly below the app default 16
+ 
+ std::atomic<bool> gRunning{false};
+-std::atomic<bool> gMasterEnabled{true};
+-std::atomic<bool> gSlotEnabled[WSU_MAX_PLAYERS] = {true, true, true, true};
++std::atomic<bool> gMasterEnabled{false};
++std::atomic<uint32_t> gAllowedIp{0};
++std::atomic<bool> gSlotEnabled[WSU_MAX_PLAYERS] = {true, false, false, false};
+ std::atomic<bool> gHostConnected{false};
+ int gPort = WSU_CONSOLE_INPUT_PORT;
+ uint16_t gTxSeq = 0;
+@@ -73,10 +76,12 @@ int netThread(int, const char **) {
+     sockaddr_in from;
+     socklen_t fromLen;
+     uint32_t lastHostSeenMs = 0;
++    sockaddr_in hostAddr{};
+ 
+     while (gRunning.load()) {
+-        if (gHostConnected.load() && lastHostSeenMs != 0 &&
+-            ageMs(nowMs(), lastHostSeenMs) > WSU_PEER_TIMEOUT_MS) {
++        if (gHostConnected.load() && (!gMasterEnabled.load() || gAllowedIp.load() != ntohl(hostAddr.sin_addr.s_addr) ||
++            ageMs(nowMs(), lastHostSeenMs) > WSU_PEER_TIMEOUT_MS)) {
++            gRemoteInput.deactivateAll();
+             gHostConnected.store(false);
+         }
+ 
+@@ -95,8 +100,13 @@ int netThread(int, const char **) {
+         const uint8_t *p = buf + WSU_HEADER_SIZE;
+         size_t plen = static_cast<size_t>(len) - WSU_HEADER_SIZE;
+ 
++        if (!gMasterEnabled.load() || !isPrivateLan(from) || gAllowedIp.load() != ntohl(from.sin_addr.s_addr)) continue;
++        if (gHostConnected.load() && !samePeer(from, hostAddr)) continue;
++        if (hdr.type != WSU_PKT_HELLO && (!gHostConnected.load() || hdr.version != WSU_PROTO_VERSION)) continue;
+         switch (hdr.type) {
+         case WSU_PKT_HELLO: {
++            WsuHello hello{};
++            if (wsu_parse_hello(p, plen, &hello) < 0 || hello.role != WSU_ROLE_HOST) break;
+             WsuHelloAck ack{};
+             ack.status = hdr.version == WSU_PROTO_VERSION
+                              ? WSU_HELLO_OK
+@@ -106,7 +116,8 @@ int netThread(int, const char **) {
+             int n = wsu_pack_hello_ack(out, sizeof(out), gTxSeq++, &ack);
+             sendTo(sock, from, out, n);
+             if (ack.status == WSU_HELLO_OK) {
+-                WSU_LOG("input: host connected");
++                if (!gHostConnected.load()) WSU_LOG("input: host connected");
++                hostAddr = from;
+                 gHostConnected.store(true);
+                 lastHostSeenMs = nowMs();
+             }
+@@ -155,6 +166,12 @@ PluginThread gNetThread;
+ 
+ // ---- config menu ----
+ 
++void ipChanged(ConfigItemIPAddress *, uint32_t ip) {
++    gAllowedIp.store(ip);
++    WUPSStorageAPI::Store("allowedIp", ip);
++    gRemoteInput.deactivateAll();
++}
++
+ void masterChanged(ConfigItemBoolean *, bool newValue) {
+     gMasterEnabled.store(newValue);
+     WUPSStorageAPI::Store("enabled", newValue);
+@@ -176,13 +193,26 @@ WUPSConfigAPICallbackStatus configMenuOpened(
+         WUPSConfigCategory root(rootHandle);
+ 
+         static char status[64];
+-        std::snprintf(status, sizeof(status), "Host PC: %s",
++        std::snprintf(status, sizeof(status), "Switch LAN: %s",
+                       gHostConnected.load() ? "connected"
+                                             : "not connected");
+         root.add(WUPSConfigItemStub::Create(status));
++        uint32_t localIp = 0;
++        nn::ac::GetAssignedAddress(&localIp);
++        char ipDisplay[64];
++        if (localIp) {
++            std::snprintf(ipDisplay, sizeof(ipDisplay), "Wii U IPv4: %u.%u.%u.%u",
++                (localIp >> 24) & 255, (localIp >> 16) & 255,
++                (localIp >> 8) & 255, localIp & 255);
++        } else {
++            std::snprintf(ipDisplay, sizeof(ipDisplay), "Wii U IPv4: not connected");
++        }
++        root.add(WUPSConfigItemStub::Create(ipDisplay));
++        root.add(WUPSConfigItemIPAddress::Create(
++            "allowedIp", "Trusted Switch 2 IPv4 address", 0, gAllowedIp.load(), ipChanged));
+ 
+         root.add(WUPSConfigItemBoolean::Create(
+-            "enabled", "Enable network controllers", true,
++            "enabled", "Enable trusted LAN controllers", false,
+             gMasterEnabled.load(), masterChanged));
+ 
+         static const char *labels[WSU_MAX_PLAYERS] = {
+@@ -190,7 +220,7 @@ WUPSConfigAPICallbackStatus configMenuOpened(
+             "Player 3 (Pro Controller)", "Player 4 (Pro Controller)"};
+         for (int i = 0; i < WSU_MAX_PLAYERS; i++) {
+             root.add(WUPSConfigItemBoolean::Create(
+-                kSlotKeys[i], labels[i], true, gSlotEnabled[i].load(),
++                kSlotKeys[i], labels[i], i == 0, gSlotEnabled[i].load(),
+                 slotChanged));
+         }
+ 
+@@ -210,12 +240,15 @@ void configMenuClosed() {
+ }
+ 
+ void loadSettings() {
+-    bool enabled = true;
+-    WUPSStorageAPI::GetOrStoreDefault("enabled", enabled, true);
++    bool enabled = false;
++    WUPSStorageAPI::GetOrStoreDefault("enabled", enabled, false);
+     gMasterEnabled.store(enabled);
++    uint32_t allowedIp = 0;
++    WUPSStorageAPI::GetOrStoreDefault("allowedIp", allowedIp, 0u);
++    gAllowedIp.store(allowedIp);
+     for (int i = 0; i < WSU_MAX_PLAYERS; i++) {
+-        bool slotOn = true;
+-        WUPSStorageAPI::GetOrStoreDefault(kSlotKeys[i], slotOn, true);
++        bool slotOn = i == 0;
++        WUPSStorageAPI::GetOrStoreDefault(kSlotKeys[i], slotOn, i == 0);
+         gSlotEnabled[i].store(slotOn);
+     }
+     WUPSStorageAPI::SaveStorage();
+@@ -236,7 +269,7 @@ INITIALIZE_PLUGIN() {
+     wsu::logInit();
+     wsu::gRemoteInput.init();
+ 
+-    WUPSConfigAPIOptionsV1 configOptions = {.name = "Wii-Sec-U input"};
++    WUPSConfigAPIOptionsV1 configOptions = {.name = "Vanilla LAN input"};
+     if (WUPSConfigAPI_Init(configOptions, wsu::configMenuOpened,
+                            wsu::configMenuClosed) !=
+         WUPSCONFIG_API_RESULT_SUCCESS) {
+@@ -247,6 +280,8 @@ INITIALIZE_PLUGIN() {
+ }
+ 
+ ON_APPLICATION_START() {
++    // Same initialization pattern as ftpiiu_plugin; do not start a WAN connection.
++    nn::ac::Initialize();
+     wsu::logInit();
+     wsu::gRemoteInput.init();
+     wsu::gRunning.store(true);
+diff --git a/wiiu/stream-plugin/src/audio.cpp b/wiiu/stream-plugin/src/audio.cpp
+index 0952d53..8c36089 100644
+--- a/wiiu/stream-plugin/src/audio.cpp
++++ b/wiiu/stream-plugin/src/audio.cpp
+@@ -110,13 +110,13 @@ void audioEnsureRegistered() {
+     if (!AXIsInit()) return;
+ 
+     AXDeviceFinalMixCallback previous = nullptr;
+-    AXGetDeviceFinalMixCallback(AX_DEVICE_TYPE_TV, &previous);
++    AXGetDeviceFinalMixCallback(gConfig.gamepad ? AX_DEVICE_TYPE_DRC : AX_DEVICE_TYPE_TV, &previous);
+     if (previous == &finalMixCallback) {
+         gRegistered.store(true);
+         return;
+     }
+     gChainedCallback = previous;
+-    if (AXRegisterDeviceFinalMixCallback(AX_DEVICE_TYPE_TV,
++    if (AXRegisterDeviceFinalMixCallback(gConfig.gamepad ? AX_DEVICE_TYPE_DRC : AX_DEVICE_TYPE_TV,
+                                          &finalMixCallback) == AX_RESULT_SUCCESS) {
+         gRegistered.store(true);
+         gEnabled.store(true);
+@@ -137,9 +137,9 @@ void audioShutdown() {
+     // Restore the chained callback if we are still the registered one.
+     if (gRegistered.load() && AXIsInit()) {
+         AXDeviceFinalMixCallback current = nullptr;
+-        AXGetDeviceFinalMixCallback(AX_DEVICE_TYPE_TV, &current);
++        AXGetDeviceFinalMixCallback(gConfig.gamepad ? AX_DEVICE_TYPE_DRC : AX_DEVICE_TYPE_TV, &current);
+         if (current == &finalMixCallback) {
+-            AXRegisterDeviceFinalMixCallback(AX_DEVICE_TYPE_TV,
++            AXRegisterDeviceFinalMixCallback(gConfig.gamepad ? AX_DEVICE_TYPE_DRC : AX_DEVICE_TYPE_TV,
+                                              gChainedCallback);
+         }
+     }
+diff --git a/wiiu/stream-plugin/src/capture.cpp b/wiiu/stream-plugin/src/capture.cpp
+index 46351fe..23f21bc 100644
+--- a/wiiu/stream-plugin/src/capture.cpp
++++ b/wiiu/stream-plugin/src/capture.cpp
+@@ -1,14 +1,11 @@
+-// TV framebuffer capture via a GX2CopyColorBufferToScanBuffer hook
++// GamePad or TV framebuffer capture via a GX2CopyColorBufferToScanBuffer hook
+ // (PLAN.md §4A.1, the StreamingPluginWiiU approach).
+ //
+-// On every TV scan-out we may issue a GPU blit (GX2CopySurface) of the
+-// game's color buffer into one of two linear "capture" surfaces the CPU
+-// can read. The blit issued during scan-out N is consumed at scan-out
+-// N+1 — one full frame period later — so the GPU is guaranteed done
+-// without ever stalling the render thread with GX2DrawDone().
++// Rate-limited GPU blit into a linear surface, followed by an explicit
++// GX2DrawDone for synchronization before handing it to the encoder.
+ //
+ // Surface lifecycle (guarded by gCaptureMutex):
+-//   FREE → (blit issued) COPY_PENDING → (next hook) ENCODING → FREE
++//   FREE → (synchronous blit) ENCODING → FREE
+ //
+ // This file is part of Wii-Sec-U (GPL-3.0-or-later).
+ #include <cstring>
+@@ -17,6 +14,7 @@
+ #include <coreinit/memdefaultheap.h>
+ #include <coreinit/mutex.h>
+ #include <gx2/enum.h>
++#include <gx2/event.h>
+ #include <gx2/mem.h>
+ #include <gx2/surface.h>
+ #include <gx2/swap.h>
+@@ -28,13 +26,12 @@
+ namespace wsu {
+ namespace {
+ 
+-enum SurfaceState { FREE = 0, COPY_PENDING = 1, ENCODING = 2 };
++enum SurfaceState { FREE = 0, ENCODING = 1 };
+ 
+ struct CaptureSlot {
+     GX2Surface surface{};
+     void *image = nullptr;
+     SurfaceState state = FREE;
+-    uint32_t issuedAtMs = 0;
+ };
+ 
+ OSMutex gCaptureMutex;
+@@ -100,7 +97,7 @@ void onTvScanout(const GX2ColorBuffer *colorBuffer) {
+     if (!netHostActive()) return;
+ 
+     const GX2Surface &src = colorBuffer->surface;
+-    if (src.aa != GX2_AA_MODE1X) return; // needs an AA resolve; skip
++    if (colorBuffer->viewMip != 0 || colorBuffer->viewFirstSlice != 0) return;
+     if (!formatSupported(src.format)) {
+         if (!gFormatWarned) {
+             WSU_LOG("stream: unsupported scan-out format 0x%x, not capturing",
+@@ -114,25 +111,8 @@ void onTvScanout(const GX2ColorBuffer *colorBuffer) {
+ 
+     uint32_t now = nowMs();
+ 
+-    // 1. Hand any blit issued last scan-out to the encoder — the GPU has
+-    //    had a full frame period to retire it.
+-    for (int i = 0; i < 2; i++) {
+-        CaptureSlot &slot = gSlots[i];
+-        if (slot.state == COPY_PENDING && slot.issuedAtMs != now) {
+-            GX2Invalidate(GX2_INVALIDATE_MODE_CPU, slot.image,
+-                          slot.surface.imageSize);
+-            gCaptured[i].pixels = static_cast<const uint8_t *>(slot.image);
+-            gCaptured[i].width = slot.surface.width;
+-            gCaptured[i].height = slot.surface.height;
+-            gCaptured[i].pitch = slot.surface.pitch;
+-            gCaptured[i].format = slot.surface.format;
+-            gCaptured[i].timestampMs = slot.issuedAtMs;
+-            slot.state = ENCODING;
+-            encoderSubmit(i);
+-        }
+-    }
+-
+-    // 2. Rate-cap new captures and issue the next blit into a free slot.
++    // Capture only when a free slot is available. Synchronize copy explicitly
++    // before sharing buffer with the CPU (no one-frame timing assumption).
+     const uint32_t intervalMs =
+         gConfig.fps > 0 ? 1000u / static_cast<uint32_t>(gConfig.fps) : 50u;
+     if (ageMs(now, gLastCaptureMs) >= intervalMs) {
+@@ -140,11 +120,41 @@ void onTvScanout(const GX2ColorBuffer *colorBuffer) {
+             CaptureSlot &slot = gSlots[i];
+             if (slot.state != FREE) continue;
+             if (!prepareSlot(slot, src)) break;
+-            GX2CopySurface(&src, 0, 0, &slot.surface, 0, 0);
+-            slot.state = COPY_PENDING;
+-            slot.issuedAtMs = now;
++            void *tempImage = nullptr;
++            GX2Surface resolved{};
++            if (src.aa == GX2_AA_MODE1X) {
++                GX2CopySurface(&src, colorBuffer->viewMip, colorBuffer->viewFirstSlice,
++                               &slot.surface, 0, 0);
++            } else {
++                // Match the AA-resolve path of StreamingPluginWiiU.
++                resolved = src;
++                resolved.aa = GX2_AA_MODE1X;
++                resolved.mipLevels = 1;
++                resolved.mipmaps = nullptr;
++                resolved.image = nullptr;
++                GX2CalcSurfaceSizeAndAlignment(&resolved);
++                tempImage = MEMAllocFromDefaultHeapEx(resolved.imageSize, resolved.alignment);
++                if (!tempImage) break;
++                resolved.image = tempImage;
++                DCFlushRange(tempImage, resolved.imageSize);
++                GX2ResolveAAColorBuffer(colorBuffer, &resolved, 0, 0);
++                GX2CopySurface(&resolved, 0, 0, &slot.surface, 0, 0);
++            }
++            GX2DrawDone();
++            if (tempImage) MEMFreeToDefaultHeap(tempImage);
++            GX2Invalidate(GX2_INVALIDATE_MODE_CPU, slot.image, slot.surface.imageSize);
++            gCaptured[i].pixels = static_cast<const uint8_t *>(slot.image);
++            gCaptured[i].width = slot.surface.width;
++            gCaptured[i].height = slot.surface.height;
++            gCaptured[i].pitch = slot.surface.pitch;
++            gCaptured[i].format = slot.surface.format;
++            gCaptured[i].timestampMs = now;
++            slot.state = ENCODING;
+             gLastCaptureMs = now;
+-            break;
++            // Avoid re-entering the capture mutex if the encoder queue is full.
++            OSUnlockMutex(&gCaptureMutex);
++            encoderSubmit(i);
++            return;
+         }
+     }
+ 
+@@ -191,7 +201,7 @@ DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer,
+ 
+ void my_GX2CopyColorBufferToScanBuffer(const GX2ColorBuffer *colorBuffer,
+                                        GX2ScanTarget scanTarget) {
+-    if (scanTarget == GX2_SCAN_TARGET_TV) {
++    if (scanTarget == (wsu::gConfig.gamepad ? GX2_SCAN_TARGET_DRC : GX2_SCAN_TARGET_TV)) {
+         wsu::onTvScanout(colorBuffer);
+     }
+     real_GX2CopyColorBufferToScanBuffer(colorBuffer, scanTarget);
+diff --git a/wiiu/stream-plugin/src/encoder.cpp b/wiiu/stream-plugin/src/encoder.cpp
+index 59074a0..ec3467e 100644
+--- a/wiiu/stream-plugin/src/encoder.cpp
++++ b/wiiu/stream-plugin/src/encoder.cpp
+@@ -9,6 +9,7 @@
+ // This file is part of Wii-Sec-U (GPL-3.0-or-later).
+ #include <atomic>
+ #include <cstring>
++#include <csetjmp>
+ 
+ #include <coreinit/messagequeue.h>
+ #include <gx2/enum.h>
+@@ -63,10 +64,20 @@ void downscale(const CapturedSurface &src, int outW, int outH) {
+ // libjpeg believe the buffer shrank and trigger leaky reallocation). The
+ // capacity is w*h*3 so an overflow-triggered replacement buffer is
+ // practically impossible, but it's still handled.
++struct JpegError { jpeg_error_mgr pub; std::jmp_buf recovery; };
++void jpegErrorRecovery(j_common_ptr cinfo) {
++    auto *err = reinterpret_cast<JpegError *>(cinfo->err);
++    std::longjmp(err->recovery, 1);
++}
+ size_t compress(int w, int h, int quality) {
+-    jpeg_compress_struct cinfo;
+-    jpeg_error_mgr jerr;
+-    cinfo.err = jpeg_std_error(&jerr);
++    jpeg_compress_struct cinfo{};
++    JpegError jerr{};
++    cinfo.err = jpeg_std_error(&jerr.pub);
++    jerr.pub.error_exit = &jpegErrorRecovery;
++    if (setjmp(jerr.recovery)) {
++        jpeg_destroy_compress(&cinfo);
++        return 0;
++    }
+     jpeg_create_compress(&cinfo);
+ 
+     unsigned char *buf = gJpegBuf;
+@@ -139,13 +150,14 @@ int encoderThread(int, const char **) {
+         if (outW < 16 || outW > kMaxOutW) outW = kMaxOutW;
+         if (outH < 16 || outH > kMaxOutH) outH = kMaxOutH;
+ 
++        uint32_t timestamp = src->timestampMs;
+         downscale(*src, outW, outH);
+         size_t jpegSize = compress(outW, outH, gConfig.quality);
+         captureRelease(index);
+ 
+         if (jpegSize > 0) {
+             // MJPEG: every frame is independently decodable.
+-            netSendVideoFrame(gJpegBuf, jpegSize, src->timestampMs, true);
++            netSendVideoFrame(gJpegBuf, jpegSize, timestamp, true);
+         }
+     }
+ 
+diff --git a/wiiu/stream-plugin/src/main.cpp b/wiiu/stream-plugin/src/main.cpp
+index a4dd13b..a376e39 100644
+--- a/wiiu/stream-plugin/src/main.cpp
++++ b/wiiu/stream-plugin/src/main.cpp
+@@ -18,7 +18,9 @@
+ #include <cstdio>
+ 
+ #include <wups.h>
++#include <nn/ac.h>
+ #include <wups/config/WUPSConfigItemBoolean.h>
++#include <wups/config/WUPSConfigItemIPAddress.h>
+ #include <wups/config/WUPSConfigItemIntegerRange.h>
+ #include <wups/config/WUPSConfigItemMultipleValues.h>
+ #include <wups/config/WUPSConfigItemStub.h>
+@@ -30,8 +32,8 @@
+ #include "wsu_wiiu.h"
+ 
+ WUPS_PLUGIN_NAME("wsu-stream");
+-WUPS_PLUGIN_DESCRIPTION("Wii-Sec-U: TV video/audio streaming to the host PC");
+-WUPS_PLUGIN_VERSION("v0.2.0");
++WUPS_PLUGIN_DESCRIPTION("Vanilla LAN: GamePad/TV video/audio streaming to Switch 2");
++WUPS_PLUGIN_VERSION("v0.2.0-vanilla-lan");
+ WUPS_PLUGIN_AUTHOR("Wii-Sec-U contributors");
+ WUPS_PLUGIN_LICENSE("GPLv3");
+ 
+@@ -59,7 +61,9 @@ constexpr Preset kPresets[] = {
+ constexpr int kDefaultPreset = 1;
+ constexpr int kDefaultFps = 20;
+ constexpr int kDefaultQuality = 60;
+-constexpr bool kDefaultAudio = true;
++constexpr bool kDefaultAudio = false;
++constexpr bool kDefaultGamepad = true;
++static bool gNextGamepad = true;
+ 
+ int32_t gPresetIndex = kDefaultPreset;
+ 
+@@ -90,6 +94,21 @@ void qualityChanged(ConfigItemIntegerRange *, int32_t newValue) {
+     WUPSStorageAPI::Store("quality", static_cast<int32_t>(gConfig.quality));
+ }
+ 
++void ipChanged(ConfigItemIPAddress *, uint32_t ip) {
++    gConfig.allowedIp.store(ip);
++    WUPSStorageAPI::Store("allowedIp", ip);
++}
++
++void enabledChanged(ConfigItemBoolean *, bool newValue) {
++    gConfig.enabled.store(newValue);
++    WUPSStorageAPI::Store("enabled", newValue);
++}
++
++void gamepadChanged(ConfigItemBoolean *, bool newValue) {
++    gNextGamepad = newValue;
++    WUPSStorageAPI::Store("gamepad", newValue);
++}
++
+ void audioChanged(ConfigItemBoolean *, bool newValue) {
+     gConfig.audio = newValue;
+     WUPSStorageAPI::Store("audio", gConfig.audio);
+@@ -101,10 +120,27 @@ WUPSConfigAPICallbackStatus configMenuOpened(
+         WUPSConfigCategory root(rootHandle);
+ 
+         static char status[64];
+-        std::snprintf(status, sizeof(status), "Host PC: %s",
++        std::snprintf(status, sizeof(status), "Switch LAN: %s",
+                       netHostActive() ? "connected, streaming"
+                                       : "not connected");
+         root.add(WUPSConfigItemStub::Create(status));
++        uint32_t localIp = 0;
++        nn::ac::GetAssignedAddress(&localIp);
++        char ipDisplay[64];
++        if (localIp) {
++            std::snprintf(ipDisplay, sizeof(ipDisplay), "Wii U IPv4: %u.%u.%u.%u",
++                (localIp >> 24) & 255, (localIp >> 16) & 255,
++                (localIp >> 8) & 255, localIp & 255);
++        } else {
++            std::snprintf(ipDisplay, sizeof(ipDisplay), "Wii U IPv4: not connected");
++        }
++        root.add(WUPSConfigItemStub::Create(ipDisplay));
++        root.add(WUPSConfigItemIPAddress::Create(
++            "allowedIp", "Trusted Switch 2 IPv4 address", 0, gConfig.allowedIp.load(), ipChanged));
++        root.add(WUPSConfigItemBoolean::Create(
++            "enabled", "Enable trusted LAN streaming", false, gConfig.enabled.load(), enabledChanged));
++        root.add(WUPSConfigItemBoolean::Create(
++            "gamepad", "GamePad screen (off = TV; next title)", kDefaultGamepad, gNextGamepad, gamepadChanged));
+ 
+         constexpr WUPSConfigItemMultipleValues::ValuePair presetValues[] = {
+             {0, kPresets[0].label},
+@@ -125,7 +161,7 @@ WUPSConfigAPICallbackStatus configMenuOpened(
+             95, qualityChanged));
+ 
+         root.add(WUPSConfigItemBoolean::Create(
+-            "audio", "Stream TV audio", kDefaultAudio, gConfig.audio,
++            "audio", "Stream audio (experimental)", kDefaultAudio, gConfig.audio,
+             audioChanged));
+ 
+         static char portText[48];
+@@ -148,6 +184,9 @@ void loadSettings() {
+     int32_t fps = kDefaultFps;
+     int32_t quality = kDefaultQuality;
+     bool audio = kDefaultAudio;
++    bool enabled = false;
++    uint32_t allowedIp = 0;
++    bool gamepad = kDefaultGamepad;
+     WUPSStorageAPI::GetOrStoreDefault("preset", preset,
+                                       static_cast<int32_t>(kDefaultPreset));
+     WUPSStorageAPI::GetOrStoreDefault("fps", fps,
+@@ -155,12 +194,19 @@ void loadSettings() {
+     WUPSStorageAPI::GetOrStoreDefault(
+         "quality", quality, static_cast<int32_t>(kDefaultQuality));
+     WUPSStorageAPI::GetOrStoreDefault("audio", audio, kDefaultAudio);
++    WUPSStorageAPI::GetOrStoreDefault("enabled", enabled, false);
++    WUPSStorageAPI::GetOrStoreDefault("allowedIp", allowedIp, 0u);
++    WUPSStorageAPI::GetOrStoreDefault("gamepad", gamepad, kDefaultGamepad);
+     WUPSStorageAPI::SaveStorage();
+ 
+     applyPreset(preset);
+     gConfig.fps = fps < 5 ? 5 : (fps > 30 ? 30 : fps);
+     gConfig.quality = quality < 10 ? 10 : (quality > 95 ? 95 : quality);
+     gConfig.audio = audio;
++    gConfig.enabled.store(enabled);
++    gConfig.allowedIp.store(allowedIp);
++    gConfig.gamepad = gamepad;
++    gNextGamepad = gamepad;
+     gConfig.port = WSU_CONSOLE_STREAM_PORT;
+ 
+     WSU_LOG("wsu-stream config: %dx%d@%dfps q%d audio %d port %d",
+@@ -174,7 +220,7 @@ void loadSettings() {
+ INITIALIZE_PLUGIN() {
+     wsu::logInit();
+ 
+-    WUPSConfigAPIOptionsV1 configOptions = {.name = "Wii-Sec-U stream"};
++    WUPSConfigAPIOptionsV1 configOptions = {.name = "Vanilla LAN stream"};
+     if (WUPSConfigAPI_Init(configOptions, wsu::configMenuOpened,
+                            wsu::configMenuClosed) !=
+         WUPSCONFIG_API_RESULT_SUCCESS) {
+@@ -184,6 +230,8 @@ INITIALIZE_PLUGIN() {
+ }
+ 
+ ON_APPLICATION_START() {
++    // Same initialization pattern as ftpiiu_plugin; do not start a WAN connection.
++    nn::ac::Initialize();
+     wsu::logInit();
+     wsu::loadSettings();
+     wsu::audioInit();
+diff --git a/wiiu/stream-plugin/src/net.cpp b/wiiu/stream-plugin/src/net.cpp
+index 365e9e2..2532fb9 100644
+--- a/wiiu/stream-plugin/src/net.cpp
++++ b/wiiu/stream-plugin/src/net.cpp
+@@ -31,12 +31,12 @@ int gSock = -1;
+ OSMutex gSendMutex; // serializes sendto + host endpoint access
+ sockaddr_in gHostAddr;
+ uint32_t gLastHostSeenMs = 0;
+-uint16_t gTxSeq = 0;
++std::atomic<uint16_t> gTxSeq{0};
+ 
+ PluginThread gThread;
+ 
+ void sendLocked(const uint8_t *buf, int len) {
+-    if (len <= 0 || gSock < 0) return;
++    if (len <= 0 || gSock < 0 || !gConfig.enabled.load() || gConfig.allowedIp.load() != ntohl(gHostAddr.sin_addr.s_addr)) return;
+     sendto(gSock, buf, static_cast<size_t>(len), 0,
+            reinterpret_cast<const sockaddr *>(&gHostAddr),
+            sizeof(gHostAddr));
+@@ -97,7 +97,7 @@ int netThread(int, const char **) {
+         uint32_t now = nowMs();
+ 
+         if (gHostActive.load()) {
+-            if (ageMs(now, gLastHostSeenMs) > WSU_PEER_TIMEOUT_MS) {
++            if (!gConfig.enabled.load() || gConfig.allowedIp.load() != ntohl(gHostAddr.sin_addr.s_addr) || ageMs(now, gLastHostSeenMs) > WSU_PEER_TIMEOUT_MS) {
+                 WSU_LOG("stream: host lost (timeout), pausing");
+                 gHostActive.store(false);
+             } else if (ageMs(now, lastConfigMs) >= kConfigIntervalMs) {
+@@ -127,8 +127,13 @@ int netThread(int, const char **) {
+         size_t plen = static_cast<size_t>(len) - WSU_HEADER_SIZE;
+         now = nowMs();
+ 
++        if (!gConfig.enabled.load() || !isPrivateLan(from) || gConfig.allowedIp.load() != ntohl(from.sin_addr.s_addr)) continue;
++        if (gHostActive.load() && !samePeer(from, gHostAddr)) continue;
++        if (hdr.type != WSU_PKT_HELLO && (!gHostActive.load() || hdr.version != WSU_PROTO_VERSION)) continue;
+         switch (hdr.type) {
+         case WSU_PKT_HELLO: {
++            WsuHello hello{};
++            if (wsu_parse_hello(p, plen, &hello) < 0 || hello.role != WSU_ROLE_HOST) break;
+             WsuHelloAck ack{};
+             ack.status = hdr.version == WSU_PROTO_VERSION
+                              ? WSU_HELLO_OK
+@@ -178,11 +183,11 @@ int netThread(int, const char **) {
+ 
+ } // namespace
+ 
+-bool netHostActive() { return gHostActive.load(); }
++bool netHostActive() { return gConfig.enabled.load() && gHostActive.load(); }
+ 
+ void netSendVideoFrame(const uint8_t *data, size_t len, uint32_t timestampMs,
+                        bool keyframe) {
+-    if (!gHostActive.load() || len == 0) return;
++    if (!gHostActive.load() || !gConfig.enabled.load() || len == 0) return;
+ 
+     static uint32_t frameId = 0; // only the encoder thread calls this
+     frameId++;
+diff --git a/wiiu/stream-plugin/src/stream_state.h b/wiiu/stream-plugin/src/stream_state.h
+index 47b0c7c..91857aa 100644
+--- a/wiiu/stream-plugin/src/stream_state.h
++++ b/wiiu/stream-plugin/src/stream_state.h
+@@ -9,6 +9,7 @@
+ // This file is part of Wii-Sec-U (GPL-3.0-or-later).
+ #pragma once
+ 
++#include <atomic>
+ #include <cstddef>
+ #include <cstdint>
+ 
+@@ -20,7 +21,10 @@ struct StreamConfig {
+     int fps = 20;      // capture/encode rate cap
+     int quality = 60;  // JPEG quality 1..100
+     int port = 0;      // filled from WSU_CONSOLE_STREAM_PORT or config file
+-    bool audio = true; // tap and stream TV audio (PCM16)
++    std::atomic<uint32_t> allowedIp{0}; // host-order IPv4, require explicit selection
++    std::atomic<bool> enabled{false}; // explicit opt-in via plugin menu
++    bool gamepad = true; // capture actual DRC scanout, not TV
++    bool audio = false; // tap and stream TV audio (PCM16)
+ };
+ 
+ extern StreamConfig gConfig;

@@ -1,0 +1,19 @@
+# Local toolchains, builds, optional local media, and private configuration
+**/build*/
+**/__pycache__/
+**/*.py[cod]
+**/*.exe
+**/*.dll
+**/*.nro
+**/*.wps
+**/*.rpx
+**/*.elf
+**/*.o
+**/*.a
+**/*.zip
+**/*.whl
+**/runtime/
+**/menu.opus
+**/*.log
+**/vanilla-nx2.cfg*
+**/vanilla-stream-stats*.txt

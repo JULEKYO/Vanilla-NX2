@@ -1,0 +1,73 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * Local Pipe connection + input/audio transport, not RF authentication. */
+#include <arpa/inet.h>
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#include "vanilla.h"
+#include "../pipe/protocol/vanilla_pipe_protocol.h"
+static int cmd,hid;
+static int sock(unsigned port){
+ int fd=socket(AF_INET,SOCK_DGRAM,0);assert(fd>=0);
+ struct sockaddr_in a={.sin_family=AF_INET,.sin_port=htons(port),.sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
+ assert(bind(fd,(void*)&a,sizeof a)==0);
+ struct timeval t={.tv_sec=8};assert(setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&t,sizeof t)==0);return fd;
+}
+static void *peer(void *unused){
+ (void)unused;
+ struct sockaddr_in from;socklen_t sz=sizeof from;
+ vanilla_pipe_command_t c;
+ assert(recvfrom(cmd,&c,sizeof c,0,(void*)&from,&sz)==sizeof c);
+ assert(c.control_code==VANILLA_PIPE_CC_CONNECT&&c.connection.bssid.bssid[0]==42&&c.connection.psk.psk[0]==7);
+ unsigned char ack=VANILLA_PIPE_CC_BIND_ACK;
+ assert(sendto(cmd,&ack,1,0,(void*)&from,sz)==1);
+ ack=VANILLA_PIPE_CC_CONNECTED;assert(sendto(cmd,&ack,1,0,(void*)&from,sz)==1);
+ assert(recvfrom(cmd,&c,sizeof c,0,(void*)&from,&sz)==1&&c.control_code==VANILLA_PIPE_CC_UNBIND);
+ return NULL;
+}
+static uint16_t get_input(void){
+ unsigned char b[512];
+ ssize_t r=recv(hid,b,sizeof b,0);assert(r>4);
+ return (uint16_t)((b[2]<<8)|b[3]);
+}
+int main(void){
+ cmd=sock(VANILLA_PIPE_CMD_SERVER_PORT);hid=sock(PORT_HID-100);
+ vanilla_bssid_t bssid={.bssid={42}};vanilla_psk_t psk={.psk={7}};
+ for(int j=0;j<2;j++){
+   pthread_t t;assert(pthread_create(&t,NULL,peer,NULL)==0);
+   /* stale state entering a new session must never become first packet */
+   vanilla_set_button(VANILLA_BTN_A,1);vanilla_set_touch(100,100);
+   assert(vanilla_start(htonl(INADDR_LOOPBACK),bssid,psk)==VANILLA_SUCCESS);
+   vanilla_event_t e;int st=0;
+   assert(vanilla_wait_event(&e)&&e.type==VANILLA_EVENT_ERROR&&e.size==sizeof st);
+   memcpy(&st,e.data,sizeof st);vanilla_free_event(&e);assert(st==VANILLA_ERR_CONNECTED);
+   assert(get_input()==0);
+   vanilla_set_button(VANILLA_BTN_A,1);
+   uint16_t held=0;for(int tries=0;tries<100&&!held;tries++)held=get_input();
+   assert(held==0x8000);
+   struct sockaddr_in a={.sin_family=AF_INET,.sin_port=htons(PORT_AUD),.sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
+   unsigned char pcm[]={0,0,0,4,0,0,0,0,1,2,3,4};
+   assert(sendto(cmd,pcm,sizeof pcm,0,(void*)&a,sizeof a)==sizeof pcm);
+   bool audio=false;
+   for(int tries=0;tries<8&&!audio;tries++){
+      assert(vanilla_wait_event(&e));
+      if(e.type==VANILLA_EVENT_AUDIO){assert(e.size==4&&!memcmp(e.data,pcm+8,4));audio=true;}
+      vanilla_free_event(&e);
+   }
+   assert(audio);
+   vanilla_stop();assert(!pthread_join(t,NULL));
+   /* Stop emits a final best-effort neutral packet, before sockets close. */
+   unsigned char d[512];ssize_t n;uint16_t last=0xffff;unsigned count=0;
+   while((n=recv(hid,d,sizeof d,MSG_DONTWAIT))>0){assert(n>4);last=(uint16_t)((d[2]<<8)|d[3]);count++;}
+   assert(count>0&&last==0&&(errno==EAGAIN||errno==EWOULDBLOCK));
+ }
+ close(cmd);close(hid);
+ puts("PASS: Pipe connect/controls/PCM/neutral stop/reconnect twice");
+}
