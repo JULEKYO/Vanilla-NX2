@@ -144,47 +144,48 @@ static uint8_t *write_slice_nal(int is_idr, int frame_decode_num, uint8_t *out)
     return out;
 }
 
-void handle_video_packet(gamepad_context_t *ctx, VideoPacket *vp)
-{
-    //
-    // === IMPORTANT NOTE! ===
-    //
-    // This for loop skips vp->magic, vp->packet_type, and vp->timestamp to save processing.
-    // If you want those, you'll have to adjust this loop.
-    //
-    uint8_t *data = (uint8_t *) vp;
-    for (size_t i = 0; i < 4; i++) {
-        data[i] = reverse_bits(data[i], 8);
-    }
+/* Keep one bounded frame independently of the receive ring. Ring slots can
+ * be reused as soon as the consumer returns, even if a frame is incomplete. */
+#define VIDEO_FRAME_MAX 42000u
+struct VideoFragment { const uint8_t *payload; size_t payload_size; };
+static uint8_t frame_payload[VIDEO_FRAME_MAX];
+static struct VideoFragment frame_fragments[VIDEO_PACKET_QUEUE_MAX];
+static struct VideoFragment *video_segments[VIDEO_PACKET_QUEUE_MAX];
+static size_t frame_payload_used;
+static int video_packet_seq = -1, video_packet_seq_end = -1;
+static int video_complete_frame, frame_is_idr;
+static uint8_t frame_decode_num;
 
-    // vp->magic = reverse_bits(vp->magic, 4);
-    // vp->packet_type = reverse_bits(vp->packet_type, 2);
-    // vp->timestamp = reverse_bits(vp->timestamp, 32);
+static void clear_frame(void)
+{
+    video_packet_seq = video_packet_seq_end = -1;
+    frame_payload_used = 0;
+    memset(video_segments, 0, sizeof(video_segments));
+}
+
+/* Called before publishing a receive-ring slot. Never construct a packet
+ * from a datagram shorter than its advertised payload. */
+static int decode_video_header(VideoPacket *vp, size_t received)
+{
+    if (received < offsetof(VideoPacket, payload)) return 0;
+    uint8_t *data = (uint8_t *)vp;
+    for (size_t i = 0; i < 4; i++) data[i] = reverse_bits(data[i], 8);
     vp->seq_id = reverse_bits(vp->seq_id, 10);
     vp->payload_size = reverse_bits(vp->payload_size, 11);
+    return vp->payload_size <= received - offsetof(VideoPacket, payload);
+}
 
-    // Check if packet is IDR (instantaneous decoder refresh)
+static void handle_video_packet(gamepad_context_t *ctx, const VideoPacket *vp)
+{
     int is_idr = 0;
-    for (int i = 0; i < sizeof(vp->extended_header); i++) {
-        if (vp->extended_header[i] == 0x80) {
-            is_idr = 1;
-            break;
-        }
+    for (size_t i = 0; i < sizeof(vp->extended_header); i++) {
+        if (vp->extended_header[i] == 0x80) { is_idr = 1; break; }
     }
 
-    // Check if this is the beginning of the packet
-    static VideoPacket *video_segments[VIDEO_PACKET_QUEUE_MAX];
-    static int video_packet_seq = -1;
-    static int video_packet_seq_end = -1;
-    static int video_complete_frame = 0;
-
-	static uint8_t frame_decode_num = 0;
-
     if (vp->frame_begin) {
+        clear_frame();
+        frame_is_idr = is_idr;
         video_packet_seq = vp->seq_id;
-        video_packet_seq_end = -1;
-
-        memset(video_segments, 0, sizeof(video_segments));
 
         if (is_idr) {
             frame_decode_num = 0;
@@ -193,6 +194,7 @@ void handle_video_packet(gamepad_context_t *ctx, VideoPacket *vp)
         }
 
         if (!video_complete_frame && !is_idr) {
+            clear_frame();
             send_idr_request_to_console(ctx->socket_msg);
             return;
         }
@@ -207,11 +209,31 @@ void handle_video_packet(gamepad_context_t *ctx, VideoPacket *vp)
     }
     pthread_mutex_unlock(&idr_mutex);
 
-    // vanilla_log("set seq_id %i = %p", vp->seq_id, vp);
-    video_segments[vp->seq_id] = vp;
+    /* Orphan continuations and duplicates cannot replay a completed frame.
+     * Store payload bytes in the owned frame pool (first packet wins). */
+    if (video_packet_seq < 0 || video_segments[vp->seq_id]) return;
+    if (vp->payload_size > VIDEO_FRAME_MAX - frame_payload_used) {
+        clear_frame();
+        send_idr_request_to_console(ctx->socket_msg);
+        return;
+    }
+    struct VideoFragment *fragment = &frame_fragments[vp->seq_id];
+    fragment->payload = frame_payload + frame_payload_used;
+    fragment->payload_size = vp->payload_size;
+    memcpy(frame_payload + frame_payload_used, vp->payload, vp->payload_size);
+    frame_payload_used += vp->payload_size;
+    video_segments[vp->seq_id] = fragment;
 
-	if (vp->frame_end)
+    if (vp->frame_end) {
+        if (video_packet_seq_end != -1 && video_packet_seq_end != (int)vp->seq_id) {
+            clear_frame();
+            send_idr_request_to_console(ctx->socket_msg);
+            return;
+        }
         video_packet_seq_end = vp->seq_id;
+    }
+    /* The IDR flag belongs to the frame's beginning, not necessarily every packet. */
+    is_idr = frame_is_idr;
 
     if (video_packet_seq != -1 && video_packet_seq_end != -1) {
         int complete_frame = 1;
@@ -227,10 +249,10 @@ void handle_video_packet(gamepad_context_t *ctx, VideoPacket *vp)
 
                 raw += video_segments[current_index]->payload_size;
                 // The event buffer is 64 KiB; allow for H.264 escape bytes.
-                if (raw > 42000 || video_segments[video_packet_seq]->payload_size < 2) {
-                    complete_frame = 0;
+                if (raw > VIDEO_FRAME_MAX || video_segments[video_packet_seq]->payload_size < 2) {
+                    clear_frame();
                     send_idr_request_to_console(ctx->socket_msg);
-                    break;
+                    return;
                 }
                 if (current_index == video_packet_seq_end) {
                     break;
@@ -247,7 +269,12 @@ void handle_video_packet(gamepad_context_t *ctx, VideoPacket *vp)
 			vanilla_event_t *event;
 			int ret = acquire_event(ctx->event_loop, &event);
 
-			if (ret != VANILLA_SUCCESS) return;
+            if (ret != VANILLA_SUCCESS) {
+                video_complete_frame = 0;
+                clear_frame();
+                send_idr_request_to_console(ctx->socket_msg);
+                return;
+            }
 			event->type = VANILLA_EVENT_VIDEO;
 
 			uint8_t *video_packet = event->data;
@@ -279,7 +306,7 @@ void handle_video_packet(gamepad_context_t *ctx, VideoPacket *vp)
 
 				// Get pointer to first packet's payload
 				int current_index = video_packet_seq;
-				uint8_t *from = video_segments[current_index]->payload;
+				const uint8_t *from = video_segments[current_index]->payload;
 
 				memcpy(nals_current, from, 2);
 				nals_current += 2;
@@ -287,7 +314,7 @@ void handle_video_packet(gamepad_context_t *ctx, VideoPacket *vp)
 				// Escape codes
 				int byte = 2;
 				while (1) {
-					uint8_t *data = video_segments[current_index]->payload;
+					const uint8_t *data = video_segments[current_index]->payload;
 					size_t pkt_size = video_segments[current_index]->payload_size;
 					while (byte < pkt_size) {
 						if (data[byte] <= 3 && *(nals_current - 2) == 0 && *(nals_current - 1) == 0) {
@@ -328,7 +355,7 @@ void handle_video_packet(gamepad_context_t *ctx, VideoPacket *vp)
 
 				size_t offset = 0;
 				while (1) {
-					uint8_t *data = video_segments[i]->payload;
+					const uint8_t *data = video_segments[i]->payload;
 					size_t sz = video_segments[i]->payload_size - offset;
 
 					memcpy(out, data + offset, sz);
@@ -357,6 +384,7 @@ void handle_video_packet(gamepad_context_t *ctx, VideoPacket *vp)
 			// vanilla_log_no_newline("\n");
 
 			release_event(ctx->event_loop);
+            clear_frame();
         } else {
             // We didn't receive the complete frame so we'll skip it here
         }
@@ -370,7 +398,7 @@ void *consume_video_packets(void *data)
     pthread_mutex_lock(&video_packet_mutex);
 
     while (!is_interrupted()) {
-        while (video_packet_min < video_packet_max) {
+        while (!is_interrupted() && video_packet_min < video_packet_max) {
             VideoPacket *vp = &video_packet_queue[video_packet_min % VIDEO_PACKET_QUEUE_MAX];
 
             pthread_mutex_unlock(&video_packet_mutex);
@@ -379,10 +407,13 @@ void *consume_video_packets(void *data)
 
             video_packet_min++;
         }
-        pthread_cond_wait(&video_packet_cond, &video_packet_mutex);
+        /* Stop may have been signaled while handle_video_packet held no
+         * queue lock. Recheck the predicate before waiting. */
+        if (!is_interrupted()) pthread_cond_wait(&video_packet_cond, &video_packet_mutex);
     }
 
     pthread_mutex_unlock(&video_packet_mutex);
+    return NULL;
 }
 
 size_t generate_h264_header(void *data, size_t size)
@@ -409,6 +440,8 @@ void *listen_video(void *x)
     ssize_t size;
 
     video_packet_min = video_packet_max = 0;
+    clear_frame();
+    video_complete_frame = frame_is_idr = frame_decode_num = 0;
     pthread_mutex_init(&video_packet_mutex, NULL);
     pthread_cond_init(&video_packet_cond, NULL);
 
@@ -422,7 +455,7 @@ void *listen_video(void *x)
     do {
         VideoPacket packet = {0};
         size = recv(info->socket_vid, &packet, sizeof(packet), 0);
-        if (size >= (ssize_t)offsetof(VideoPacket, extended_header)) {
+        if (size > 0 && decode_video_header(&packet, (size_t)size)) {
             pthread_mutex_lock(&video_packet_mutex);
             if (video_packet_max - video_packet_min < VIDEO_PACKET_QUEUE_MAX) {
                 video_packet_queue[video_packet_max++ % VIDEO_PACKET_QUEUE_MAX] = packet;
