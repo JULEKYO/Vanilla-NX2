@@ -13,6 +13,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include "vanilla.h"
+#include "util.h"
 #include "pipe_motion.h"
 #include "motion_sensor.h"
 #include "audio_jitter.h"
@@ -86,15 +87,32 @@ int main(void){
    for(unsigned k=8;k<sizeof pcm;k++)pcm[k]=(unsigned char)(k*17u);
    AudioJitter jitter;aj_reset(&jitter);
    assert(sendto(cmd,pcm,sizeof pcm,0,(void*)&a,sizeof a)==sizeof pcm);
-   bool audio=false;
-   for(int tries=0;tries<8&&!audio;tries++){
+   /* Synthetic Wii U-style IDR envelope validates exact assembled Annex B bytes;
+    * not a decodable picture or real RF. */
+   unsigned char video[20]={0};
+   uint16_t w0=(uint16_t)(reverse_bits(1,10)<<6),w1=(uint16_t)(2|8|(reverse_bits(4,11)<<5));
+   video[0]=(unsigned char)reverse_bits(w0&255,8);video[1]=(unsigned char)reverse_bits(w0>>8,8);
+   video[2]=(unsigned char)reverse_bits(w1&255,8);video[3]=(unsigned char)reverse_bits(w1>>8,8);
+   video[8]=0x80;video[16]=0x11;video[17]=0x22;video[18]=0x33;video[19]=0x44;
+   a.sin_port=htons(PORT_VID);
+   assert(sendto(cmd,video,sizeof video,0,(void*)&a,sizeof a)==sizeof video);
+   bool audio=false,got_video=false;
+   for(int tries=0;tries<12&&!(audio&&got_video);tries++){
       assert(vanilla_wait_event(&e));
       if(e.type==VANILLA_EVENT_AUDIO){assert(e.size==AJ_BYTES&&!memcmp(e.data,pcm+8,AJ_BYTES));
          aj_push(&jitter,e.data,e.size,1,false,0);assert(aj_count(&jitter)==1);
          assert(!memcmp(aj_slot(&jitter,0)->pcm,pcm+8,AJ_BYTES));audio=true;}
+      if(e.type==VANILLA_EVENT_VIDEO){
+         uint8_t expected[512];size_t prefix=vanilla_generate_h264_header(expected,sizeof expected);
+         const uint8_t slice_and_payload[]={0,0,0,1,0x25,0xb8,4,0xff,0x11,0x22,0x33,0x44};
+         assert(prefix+sizeof slice_and_payload<=sizeof expected);
+         memcpy(expected+prefix,slice_and_payload,sizeof slice_and_payload);
+         assert(e.size==prefix+sizeof slice_and_payload&&!memcmp(e.data,expected,e.size));
+         got_video=true;
+      }
       vanilla_free_event(&e);
    }
-   assert(audio);motion.motion_valid=true;pipe_motion_submit(&motion);check_motion(true);
+   assert(audio&&got_video);motion.motion_valid=true;pipe_motion_submit(&motion);check_motion(true);
    vanilla_stop();assert(!pthread_join(t,NULL));
    /* Stop emits a final best-effort neutral packet, before sockets close. */
    unsigned char d[512];ssize_t n;uint16_t last=0xffff;unsigned count=0;
@@ -103,5 +121,5 @@ int main(void){
    for(unsigned k=15;k<30;k++) assert(d[k]==0);
  }
  close(cmd);close(hid);
- puts("PASS: Pipe connect/controls/6-axis wire/PCM jitter/neutral stop/reconnect twice");
+ puts("PASS: Pipe connect/controls/6-axis wire/PCM jitter/exact Annex B bytes/neutral stop/reconnect twice");
 }
