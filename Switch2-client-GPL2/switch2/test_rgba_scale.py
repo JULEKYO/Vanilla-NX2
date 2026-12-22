@@ -20,7 +20,7 @@ for width,height in [(854,480),(1280,720),(640,480)]:
   V=C.create_string_buffer(rng.randbytes(width*height//4)+b"\0"*64)
   src=A(C.cast(Y,P),C.cast(U,P),C.cast(V,P),None);ss=S(width,width//2,width//2,0)
   row=W*4;stride=row+64
-  for flags,label in [(0x10,"Sharp"),(1,"Smooth")]:
+  for flags,label in [(0x10,"Sharp"),(1,"Smooth"),(2,"Bilinear"),(4,"Bicubic")]:
     ctx=lib.sws_getContext(width,height,util.av_get_pix_fmt(b"yuv420p"),W,H,util.av_get_pix_fmt(b"rgba"),flags,None,None,None)
     assert ctx
     tight=C.create_string_buffer(row*H+64);padded=C.create_string_buffer(stride*H+64);copied=C.create_string_buffer(stride*H+64)
