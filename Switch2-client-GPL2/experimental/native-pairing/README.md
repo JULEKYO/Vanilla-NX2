@@ -150,3 +150,9 @@ No physical device or network was used.
 For the isolated real pinned DRC-hostap WPS message-level verification, see [OFFLINE-WPS.md](OFFLINE-WPS.md). This is host-only and does not establish a native Wii U connection.
 
 The next host-only test chains actual WPS credentials to the original protected RSN four-way state engines: [OFFLINE-RSN.md](OFFLINE-RSN.md).
+
+## Hardware visibility check
+
+See [USB read-only diagnostic](usb-readonly-probe/README.md): a standalone
+public USB-HS query yielded an unavailable/denied result on one Switch 2.
+It does not prove absence of internal hardware or provide a radio backend.
