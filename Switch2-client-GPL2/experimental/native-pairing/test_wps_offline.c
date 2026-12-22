@@ -52,7 +52,7 @@ static void setup(struct wps_context *c,bool ap){
  c->encr_types=c->ap_encr_type=c->encr_types_rsn=WPS_ENCR_AES;
  if(ap){memcpy(c->ssid,ssid,sizeof ssid-1);c->ssid_len=sizeof ssid-1;c->network_key=network_key;c->network_key_len=64;}
 }
-static void run(int fault){
+static void run(int fault,u8 result_key[32]){
  DrcPair p;DrcWpsRequest req;DrcAssocRequest assoc;DrcCandidate c={.frequency_mhz=5180,.beacon_ies=selected,.beacon_len=sizeof selected};
  memcpy(c.bssid,ap_addr,6);drc_pair_init(&p);assert(drc_pair_begin(&p,DRC_CAP_ALL,&c,true,1));assert(drc_pair_pin(&p,symbols,2,&req));
  struct wps_context e,r;setup(&e,false);setup(&r,true);struct Result result={0};
@@ -86,6 +86,7 @@ static void run(int fault){
  if(!fault){assert(success&&messages==9&&result.credentials==1&&result.completed==1);
    assert(drc_pair_credentials(&p,ap_addr,result.key,32,true,3,&assoc));assert(p.state==DRC_WAIT_LINK);
    assert(!strcmp(assoc.ssid,ssid)&&assoc.require_drc_protection);drc_assoc_forget(&assoc);
+   if(result_key)memcpy(result_key,result.key,32);
  }else{assert(!success&&!result.credentials&&!result.completed);drc_pair_cancel(&p);}
  assert(p.state!=DRC_LINK_READY);drc_pair_cancel(&p);
  forced_memzero(result.key,sizeof result.key);wps_deinit(en);wps_deinit(reg);wps_registrar_deinit(r.registrar);
@@ -106,9 +107,16 @@ static void deny_network(void){
  assert(prctl(PR_SET_SECCOMP,SECCOMP_MODE_FILTER,&prog)==0);
  #undef BLOCK_SYSCALL
 }
+#if defined(VANILLA_EXPERIMENTAL_WPS_EMBED)
+/* For the separate offline RSN fixture only: one known synthetic enrollee
+ * registration can pass the actual validated callback key in memory. */
+void drc_fixture_wps_credential(u8 result_key[32]){assert(result_key);run(0,result_key);}
+#else
 int main(void){
  deny_network();
  wpa_debug_level=MSG_ERROR+1;wpa_debug_show_keys=0;
- assert(eloop_init()==0);random_init(NULL);run(0);run(1);run(2);run(3);random_deinit();eloop_destroy();
+ assert(eloop_init()==0);random_init(NULL);run(0,NULL);run(1,NULL);run(2,NULL);run(3,NULL);random_deinit();eloop_destroy();
  puts("PASS: real pinned DRC WPS enrollee/registrar M1-M8+Done, credential exact, wrong PIN, truncated M2 and invalid authenticator rejected, no LINK_READY");return 0;
 }
+
+#endif
