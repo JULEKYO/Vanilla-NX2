@@ -6,6 +6,7 @@
 #define PIN_TIMEOUT_MS 60000u
 #define CRED_TIMEOUT_MS 60000u
 #define LINK_TIMEOUT_MS 15000u
+#define HANDOFF_TIMEOUT_MS 5000u
 static void wipe(void *ptr,size_t n){volatile unsigned char *p=ptr;while(n--)*p++=0;}
 static bool nonzero(const uint8_t *p,size_t n){uint8_t bits=0;for(size_t i=0;i<n;i++)bits|=p[i];return bits!=0;}
 static bool bssid_valid(const uint8_t *p){return p&&nonzero(p,6)&&!(p[0]&1);}
@@ -53,8 +54,8 @@ bool drc_candidate(const DrcCandidate *c){
 }
 void drc_pair_init(DrcPair *p){if(p){memset(p,0,sizeof *p);p->state=DRC_IDLE;}}
 static uint64_t deadline(uint64_t ms,uint64_t length){return ms>UINT64_MAX-length?UINT64_MAX:ms+length;}
-static bool pending(DrcState s){return s==DRC_WAIT_PIN||s==DRC_WAIT_CREDENTIAL||s==DRC_WAIT_LINK;}
-static void finish(DrcPair *p,DrcState s){if(p){wipe(p->bssid,sizeof p->bssid);p->deadline_ms=0;p->state=s;}}
+static bool pending(DrcState s){return s==DRC_WAIT_PIN||s==DRC_WAIT_CREDENTIAL||s==DRC_WAIT_LINK||s==DRC_LINK_READY;}
+static void finish(DrcPair *p,DrcState s){if(p){wipe(p->bssid,sizeof p->bssid);wipe(p->link_bssid,6);wipe(p->link_local,4);wipe(p->link_peer,4);p->link_generation=0;p->deadline_ms=0;p->state=s;}}
 void drc_pair_poll(DrcPair *p,uint64_t now_ms){if(p&&pending(p->state)&&now_ms>=p->deadline_ms)finish(p,DRC_TIMEOUT);}
 void drc_pair_cancel(DrcPair *p){if(p&&(pending(p->state)||p->state==DRC_LINK_READY))finish(p,DRC_CANCELLED);}
 void drc_pair_fail(DrcPair *p){if(p&&(pending(p->state)||p->state==DRC_LINK_READY))finish(p,DRC_FAILED);}
@@ -96,9 +97,23 @@ bool drc_pair_link(DrcPair *p,const DrcLinkReport *r,uint64_t now_ms){
  static const uint8_t console[]={192,168,1,10};
  /* Same authenticated selected peer, fixed DRC console address and direct
   * interface-bound route. Same subnet alone proves nothing. */
- if(!r->backend_auth_verified||!r->backend_route_bound||!equal_mac(p->bssid,r->bssid)||
+ if(!r->backend_auth_verified||!r->backend_route_bound||!r->binding_generation||r->valid_until_ms<=now_ms||!equal_mac(p->bssid,r->bssid)||
     memcmp(r->peer_ipv4,console,4)||memcmp(r->local_ipv4,console,3)||
     r->local_ipv4[3]==0||r->local_ipv4[3]==10||r->local_ipv4[3]==255){
   finish(p,DRC_FAILED);return false;}
- finish(p,DRC_LINK_READY);return true;
+ finish(p,DRC_LINK_READY);p->link_generation=r->binding_generation;memcpy(p->link_bssid,r->bssid,6);
+ memcpy(p->link_local,r->local_ipv4,4);memcpy(p->link_peer,r->peer_ipv4,4);
+ p->deadline_ms=deadline(now_ms,HANDOFF_TIMEOUT_MS);
+ if(p->deadline_ms>r->valid_until_ms)p->deadline_ms=r->valid_until_ms;
+ return true;
+}
+
+bool drc_pair_take_link(DrcPair *p,const DrcLinkReport *r,uint64_t now_ms){
+ drc_pair_poll(p,now_ms);
+ if(!p||p->state!=DRC_LINK_READY||!r)return false;
+ if(!r->backend_auth_verified||!r->backend_route_bound||
+    !r->binding_generation||r->binding_generation!=p->link_generation||
+    r->valid_until_ms<=now_ms||memcmp(p->link_bssid,r->bssid,6)||memcmp(p->link_local,r->local_ipv4,4)||
+    memcmp(p->link_peer,r->peer_ipv4,4)){finish(p,DRC_FAILED);return false;}
+ finish(p,DRC_HANDOFF);return true;
 }

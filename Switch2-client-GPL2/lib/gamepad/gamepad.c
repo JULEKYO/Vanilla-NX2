@@ -19,6 +19,11 @@
 #include "util.h"
 
 static uint32_t SERVER_ADDRESS = 0;
+#if defined(VANILLA_EXPERIMENTAL_DIRECT_HOST) && !defined(__SWITCH__) && defined(__linux__)
+#include <stdatomic.h>
+static atomic_bool DIRECT_HOST_CONNECTED;
+void gamepad_direct_host_mode(int enabled){atomic_store(&DIRECT_HOST_CONNECTED,enabled!=0);}
+#endif
 static const int MAX_PIPE_RETRY = 5;
 
 char wireless_interface[128];
@@ -59,7 +64,14 @@ void create_server_sockaddr(struct sockaddr_in *addr, size_t *size, uint16_t por
 
 void send_to_sockaddr(int fd, const void *data, size_t data_size, const struct sockaddr_in *sockaddr, size_t sockaddr_size)
 {
-    ssize_t sent = sendto(fd, data, data_size, 0, (const struct sockaddr *) sockaddr, sockaddr_size);
+    ssize_t sent;
+#if defined(VANILLA_EXPERIMENTAL_DIRECT_HOST) && !defined(__SWITCH__) && defined(__linux__)
+    /* The isolated lab verifies connected LOOPBACK endpoints before start.
+     * Never choose a different destination or use Pipe while in this mode. */
+    if (atomic_load(&DIRECT_HOST_CONNECTED)) sent=send(fd,data,data_size,0);
+    else
+#endif
+    sent = sendto(fd, data, data_size, 0, (const struct sockaddr *) sockaddr, sockaddr_size);
     if (sent == -1) {
 		int err = skterr();
 		if (err != 111) { // 111 is connection refused, occurs if we lose connection, but we'll already know that for other reasons so we don't need to spam the console with this error

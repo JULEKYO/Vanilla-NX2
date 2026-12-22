@@ -3,9 +3,12 @@
 Base: published Vanilla NX2 v0.20 clean source
 SHA-256 a58da1a5f4dba5486176eb11b9926a7460ba7740a3a02baf8a0ef39fd9e27271.
 This directory is intentionally NOT called or compiled by the current NRO.
-It contains only pure C protocol parsing, request formatting and a session
-state gate. There is no radio/backend implementation, no IPC, sockets,
-credential files, logs, network profile, firmware, kernel or NAND operation.
+Its pairing model is pure C protocol parsing, request formatting and a
+session state gate; it has no radio/backend implementation, IPC, sockets or
+credential files. The separate HOST-ONLY direct-transport lab exercises the
+real packet listeners over literal localhost sockets, never a real console.
+See TRANSPORT-HOST.md. Neither is enabled in the existing NRO. No radio,
+network profiles, firmware, kernel or NAND operation.
 
 ## What was implemented and verified
 
@@ -29,6 +32,10 @@ credential files, logs, network profile, firmware, kernel or NAND operation.
   may transition to LINK_READY. Seeing a similar SSID, typing a PIN, receiving
   credentials, or obtaining a same-subnet address alone cannot do this.
   Link-ready here is a **model result**, not evidence of physical connection.
+  A verified report has a nonzero backend lease generation and a monotonic
+  expiry; the one-shot handoff requires the same fresh generation, BSSID,
+  authenticated route and address tuple within 5 seconds (or lease expiry).
+  Handoff wipes the retained temporary link identifiers.
 - Monotonic timeouts: 60 seconds for explicit PIN entry, 60 for credential
   result, 15 for association. No implicit retries. Cancellation/failure
   clears session identity. PIN/PSK exist only in transient caller-owned

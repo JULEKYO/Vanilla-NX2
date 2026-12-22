@@ -20,6 +20,11 @@
 #include "util.h"
 #include "vanilla.h"
 
+#if defined(VANILLA_EXPERIMENTAL_DIRECT_HOST) && !defined(__SWITCH__) && defined(__linux__)
+void drc_host_gamepad_worker(thread_data_t *data);
+/* A failed test lease may finish before starter wakes; latch startup. */
+static int host_event_loop_started;
+#endif
 static pthread_mutex_t main_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t session_cond = PTHREAD_COND_INITIALIZER;
 static int session_running;
@@ -53,6 +58,9 @@ void *start_event_loop(void *arg)
     pthread_mutex_lock(&event_loop.mutex);
     init_event_buffer_arena();
     event_loop.active = 1;
+#if defined(VANILLA_EXPERIMENTAL_DIRECT_HOST) && !defined(__SWITCH__) && defined(__linux__)
+    host_event_loop_started=1;
+#endif
     event_loop.new_index = 0;
     event_loop.used_index = 0;
     for (int i = 0; i < VANILLA_MAX_EVENT_COUNT; i++) {
@@ -96,7 +104,11 @@ int vanilla_start_internal(uint32_t server_address, vanilla_bssid_t bssid, vanil
     pthread_mutex_lock(&main_mutex);
     if (!session_running) {
         session_running = 1;
-        if (thread_start == connect_as_gamepad_internal) reset_input_state();
+        if (thread_start == connect_as_gamepad_internal
+#if defined(VANILLA_EXPERIMENTAL_DIRECT_HOST) && !defined(__SWITCH__) && defined(__linux__)
+            || thread_start == drc_host_gamepad_worker
+#endif
+        ) reset_input_state();
         clear_interrupt();
         pthread_mutex_unlock(&main_mutex);
         pthread_t other;
@@ -112,6 +124,9 @@ int vanilla_start_internal(uint32_t server_address, vanilla_bssid_t bssid, vanil
         // Lock event loop mutex so it can't be set to active until we're ready
         pthread_mutex_lock(&event_loop.mutex);
 
+#if defined(VANILLA_EXPERIMENTAL_DIRECT_HOST) && !defined(__SWITCH__) && defined(__linux__)
+        host_event_loop_started=0;
+#endif
         // Start other thread (which will set event loop to active)
         if (pthread_create(&other, NULL, start_event_loop, data)) {
             pthread_mutex_unlock(&event_loop.mutex);
@@ -125,7 +140,11 @@ int vanilla_start_internal(uint32_t server_address, vanilla_bssid_t bssid, vanil
 #endif
 
         // Wait for event loop to be set active before returning
+#if defined(VANILLA_EXPERIMENTAL_DIRECT_HOST) && !defined(__SWITCH__) && defined(__linux__)
+        while (!host_event_loop_started) {
+#else
         while (!event_loop.active) {
+#endif
             pthread_cond_wait(&event_loop.waitcond, &event_loop.mutex);
         }
         pthread_mutex_unlock(&event_loop.mutex);

@@ -9,15 +9,17 @@
 enum { DRC_CAP_5GHZ_RAW_IE=1u, DRC_CAP_VENDOR_WPS_PIN=2u,
  DRC_CAP_DRC_RSN=4u, DRC_CAP_BOUND_UDP=8u, DRC_CAP_ALL=15u };
 typedef enum { DRC_IDLE,DRC_BLOCKED,DRC_WAIT_PIN,DRC_WAIT_CREDENTIAL,DRC_WAIT_LINK,
- DRC_LINK_READY,DRC_FAILED,DRC_CANCELLED,DRC_TIMEOUT } DrcState;
+ DRC_LINK_READY,DRC_HANDOFF,DRC_FAILED,DRC_CANCELLED,DRC_TIMEOUT } DrcState;
 typedef struct { uint8_t bssid[6]; unsigned frequency_mhz;
  const uint8_t *beacon_ies,*probe_ies; size_t beacon_len,probe_len; } DrcCandidate;
 typedef struct { DrcState state; unsigned missing_capabilities;
- uint64_t deadline_ms; uint8_t bssid[6]; } DrcPair;
+ uint64_t deadline_ms,link_generation; uint8_t bssid[6],link_bssid[6],link_local[4],link_peer[4]; } DrcPair;
 typedef struct { uint8_t bssid[6]; char pin[9]; } DrcWpsRequest;
 typedef struct { uint8_t bssid[6],psk[32]; char ssid[17]; bool require_drc_protection; } DrcAssocRequest;
 typedef struct { uint8_t bssid[6],local_ipv4[4],peer_ipv4[4];
- bool backend_auth_verified,backend_route_bound; } DrcLinkReport;
+ bool backend_auth_verified,backend_route_bound;
+ uint64_t binding_generation,valid_until_ms; /* opaque lease ID, monotonic expiry */
+} DrcLinkReport;
 /* Candidate indication, not identity proof. */
 bool drc_pairing_ie(const uint8_t *ies,size_t len);
 bool drc_candidate(const DrcCandidate *c);
@@ -33,6 +35,8 @@ bool drc_pair_pin(DrcPair *p,const uint8_t symbols[4],uint64_t now_ms,DrcWpsRequ
 bool drc_pair_credentials(DrcPair *p,const uint8_t bssid[6],const uint8_t *psk,
  size_t psk_len,bool backend_wps_verified,uint64_t now_ms,DrcAssocRequest *out);
 bool drc_pair_link(DrcPair *p,const DrcLinkReport *report,uint64_t now_ms);
+/* One-time handoff to the same freshly inspected, unexpired lease. */
+bool drc_pair_take_link(DrcPair *p,const DrcLinkReport *report,uint64_t now_ms);
 void drc_pair_poll(DrcPair *p,uint64_t now_ms);
 void drc_pair_cancel(DrcPair *p);
 void drc_pair_fail(DrcPair *p);
