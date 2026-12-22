@@ -71,7 +71,10 @@ void send_idr_request_to_console(int socket_msg)
 static uint8_t *write_slice_nal(int is_idr, int frame_decode_num, uint8_t *out)
 {
 	uint32_t slice_header = is_idr ? 0x25b804ff : (0x21e003ff | ((frame_decode_num & 0xff) << 13));
-    *((uint32_t *)out) = htobe32(slice_header);
+    /* Annex B NAL start codes and variable SPS/PPS lengths need not
+     * leave out aligned to four bytes. Keep the same wire order. */
+    uint32_t header_be = htobe32(slice_header);
+    memcpy(out, &header_be, sizeof header_be);
     return out + sizeof(uint32_t);
 
     static uint8_t idr_num = 0;

@@ -133,7 +133,13 @@ int main(void){
  for(unsigned i=0;i<12&&!(got_audio&&got_video);i++){
   assert(vanilla_wait_event(&e));
   if(e.type==VANILLA_EVENT_AUDIO){assert(e.size==4&&!memcmp(e.data,pcm+8,4));got_audio=true;}
-  if(e.type==VANILLA_EVENT_VIDEO){assert(e.size>12&&!memcmp(e.data,"\0\0\0\1",4));got_video=true;}
+  if(e.type==VANILLA_EVENT_VIDEO){
+    uint8_t expected[512];size_t prefix=vanilla_generate_h264_header(expected,sizeof expected);
+    const uint8_t slice_and_payload[]={0,0,0,1,0x25,0xb8,4,0xff,0x11,0x22,0x33,0x44};
+    assert(prefix+sizeof slice_and_payload<=sizeof expected);
+    memcpy(expected+prefix,slice_and_payload,sizeof slice_and_payload);
+    assert(e.size==prefix+sizeof slice_and_payload&&!memcmp(e.data,expected,e.size));got_video=true;
+  }
   vanilla_free_event(&e);
  }
  assert(got_audio&&got_video);
