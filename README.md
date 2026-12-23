@@ -42,7 +42,7 @@ Download the two Aroma plugins, `wsu-input.wps` and `wsu-stream.wps`, and follow
 | Source capture, final Windows host test | **60 FPS** |
 | Final Windows local test receiver | **35 ms median**, 60 ms p95 estimated capture age |
 
-The physical results are user-reported for one tested setup, not guaranteed performance or measured button-to-photon latency. The public v0.20.1 build compiled successfully and passed host regression tests, but has not been separately tested on a physical Switch 2 or Wii U. Cemu currently has a limitation with the HOME button. See the detailed testing status for motion limitations. Direct pairing research continues separately on the v0.21 development branch.
+The physical results are user-reported for one tested setup, not guaranteed performance or measured button-to-photon latency. The public v0.20.2 update compiles and passes host regression tests, but has not been separately tested on a physical Switch 2 or Wii U. It adds held D-pad navigation, more reliable Pipe frame assembly and presentation, and improved Cemu reconnect, idle efficiency and full-frame capture. Cemu currently has a limitation with the HOME button. See the detailed testing status for motion limitations. Direct pairing research continues separately on the v0.21 development branch.
 
 ## More information
 

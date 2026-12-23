@@ -1,8 +1,10 @@
-# Status, hardware and validation scope (v0.20.1)
+# Status, hardware and validation scope (v0.20.2)
 
 **Cemu on Windows + physical Switch 2:** earlier physical sessions confirmed video, input, touch, audio and gyro. The user accepted the later private exact v0.20 pairing of native homebrew and final Cemu bridge with a report of approximately 61 FPS, usually below 45 ms estimated capture age, and an occasional maximum of 49 ms. This is a user observation from the tested configuration, not an independently calibrated guarantee. A target 60 FPS video pipeline is used. Network clock-estimated capture age is not exact glass-to-glass latency. Native Cemu HOME is limited by Cemu's VPAD mapping.
 
 **Public v0.20.1 build:** adds four selectable video filters, Auto/30/60 local presentation pacing, game volume, local menu music toggle and saved preferences. The ARM build and host tests passed, including original Home pixel equivalence, frame caps, audio scaling, legacy settings migration and recovery from interrupted writes. The exact final NRO has not been physically tested. No private audio or settings are distributed.
+
+**Public v0.20.2 build:** adds D-pad hold repeat, bounded Pipe ready-event batches, newest-frame presentation, and stricter GamePad frame validation. The updated Cemu bridge clears old session state, revalidates black bars and reduces idle work. Native ARM64 compilation and host tests passed; the exact public update and physical Wii U remain untested. No change to Wii U plugins.
 
 **Wii U LAN (Aroma):** PowerPC/WUT/WUPS plugins compiled, 178 upstream protocol checks passed. Actual local simulator/receiver reconnects, controls, neutral release and BYE passed; indexed/legacy PCM and ring-buffer behavior tested as documented in WiiU-server-GPL3/BUILD-INFO.txt. v0.20.1 adds optional remote motion (gyro and acceleration); the existing optional audio and new motion default off. Motion parser, units, duplicate/reordered and stale packet handling and cross-process wire tests passed. No absolute fused orientation or magnetometer emulation is claimed. Native physical Wii U/GX2/AX and motion calibration are not confirmed. Physical testing with a Wii U is still needed.
 

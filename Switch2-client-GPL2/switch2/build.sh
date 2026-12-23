@@ -17,5 +17,5 @@ for f in switch2/main.c switch2/menu_nav.c switch2/settings.c switch2/qol_settin
  aarch64-none-elf-gcc $arch -std=gnu23 -O2 -g -D__SWITCH__ -D__SWITCH2__ $music_def -I"$O/include" -I"$P/include" -I"$P/include/opus" -Ilib -c "$f" -o "build-nx2/$(basename "$f" .c).o"
 done
 aarch64-none-elf-gcc $arch -specs="$O/switch.specs" -Wl,--gc-sections -o build-nx2/Vanilla-Switch2.elf build-nx2/*.o -L"$O/lib" -L"$P/lib" -lavcodec -lswscale -lswresample -ldav1d -lavutil -lopusfile -lopus -logg -lz -lm -lnx
-nacptool --create "Vanilla (Switch 2)" "Vanilla contributors" "0.20.1" build-nx2/Vanilla.nacp
+nacptool --create "Vanilla (Switch 2)" "Vanilla contributors" "0.20.2" build-nx2/Vanilla.nacp
 elf2nro build-nx2/Vanilla-Switch2.elf build-nx2/Vanilla-Switch2.nro --nacp=build-nx2/Vanilla.nacp --icon=switch2/icon.jpg
